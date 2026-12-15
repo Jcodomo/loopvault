@@ -1,6 +1,6 @@
 [package]
 name = "loopvault"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Search GIFs across Giphy, Klipy and Reddit and save them to a passwordless account"
 license = "MIT"

@@ -159,6 +159,7 @@ pub async fn serve(cfg: ServerConfig) -> Result<(), String> {
             reddit_app: cfg.reddit_app.clone(),
             reddit_token: Default::default(),
             serpapi_key: cfg.serpapi_key.clone(),
+            google_cache: Default::default(),
         },
         public_url: public_url.trim_end_matches('/').to_string(),
         smtp: cfg.smtp.clone(),
@@ -401,6 +402,9 @@ struct SearchQuery {
     q: String,
     /// Comma-separated source names; all enabled sources when absent.
     sources: Option<String>,
+    /// Page of results, from 0. Scrolling down asks for the next one.
+    #[serde(default)]
+    page: u32,
 }
 
 fn safe_search_of(app: &App, user_id: i64) -> SafeSearch {
@@ -451,7 +455,7 @@ async fn search(State(app): State<App>, headers: HeaderMap, Query(q): Query<Sear
         Some(list) => enabled.iter().copied().filter(|s| list.split(',').any(|x| x.trim() == *s)).collect(),
         None => enabled,
     };
-    let results = futures::future::join_all(picked.iter().map(|s| app.sources.search(s, query, safe))).await;
+    let results = futures::future::join_all(picked.iter().map(|s| app.sources.search(s, query, safe, q.page.min(50)))).await;
 
     let mut lists: Vec<Vec<Gif>> = Vec::new();
     let mut errors = serde_json::Map::new();

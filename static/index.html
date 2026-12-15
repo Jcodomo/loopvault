@@ -33,9 +33,16 @@
   .chip:disabled { opacity: .4; cursor: not-allowed; }
   .note { color: var(--dim); font-size: 14px; min-height: 20px; margin: 8px 0 16px; }
   .note .bad { color: var(--bad); }
-  .grid { columns: 4 240px; column-gap: 12px; }
-  .card { break-inside: avoid; margin-bottom: 12px; position: relative; border-radius: 12px; overflow: hidden; background: var(--panel); }
-  .card img { display: block; width: 100%; height: auto; min-height: 60px; }
+  main { padding-top: 0; }
+  .sticky { position: sticky; top: var(--hdr, 61px); z-index: 4; background: var(--bg); padding: 16px 0 2px; margin: 0 -4px; padding-left: 4px; padding-right: 4px; }
+  .grid { display: flex; gap: 12px; align-items: flex-start; }
+  .col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+  .card { position: relative; border-radius: 12px; overflow: hidden; background: var(--panel); }
+  .media { position: relative; min-height: 80px; cursor: pointer; }
+  .media img, .media canvas { display: block; width: 100%; height: auto; }
+  .card:not(.playing) .media::after { content: "GIF"; position: absolute; top: 8px; left: 8px; font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 2px 6px; border-radius: 6px; background: rgba(0,0,0,.55); color: #fff; }
+  .more { text-align: center; color: var(--dim); padding: 28px 0 60px; font-size: 14px; }
+  a.chip { text-decoration: none; }
   .card.broken { display: none; }
   label.safe { margin-left: auto; color: var(--dim); font-size: 14px; display: flex; gap: 8px; align-items: center; }
   label.safe select { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; color: var(--text); }
@@ -101,15 +108,16 @@ function render() {
       </nav>
       <div class="who">${esc(state.email)} ${DESKTOP ? '<button class="link" data-settings>Settings</button>' : ''} <button class="link" id="logout">Sign out</button></div>
     </header>
-    <main>${state.tab === 'search' ? searchView() : savedView()}</main>${modal}`;
+    <main><div class="sticky">${state.tab === 'search' ? searchBar() : savedBar()}</div><div id="results"></div></main>${modal}`;
+  document.documentElement.style.setProperty('--hdr', $('header').offsetHeight + 'px');
   bindSettings();
   app.querySelectorAll('nav button').forEach(b => b.onclick = () => { state.tab = b.dataset.tab; render(); });
   $('#logout').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }); state.email = null; render(); };
   if (state.tab === 'search') bindSearch();
   const sf = $('#savedFilter');
-  if (sf) sf.oninput = () => { const pos = sf.selectionStart; state.savedFilter = sf.value; render(); const n = $('#savedFilter'); n.focus(); n.setSelectionRange(pos, pos); };
+  if (sf) sf.oninput = () => { state.savedFilter = sf.value; renderGrid(); };
   const of = $('#openFolder'); if (of) of.onclick = () => api('/desktop/open-folder', { method: 'POST' });
-  bindCards();
+  renderGrid();
 }
 
 function signinView() {
@@ -159,22 +167,24 @@ function bindSignin() {
   }
 }
 
-function searchView() {
+function searchBar() {
   const chips = state.sources.all.map(s => {
     const on = state.sources.enabled.includes(s);
     return `<button class="chip ${on && state.picked.has(s) ? 'on' : ''}" data-src="${s}" ${on ? '' : `disabled title="${esc(KEY_HELP[s] || 'Needs a key')}"`}>${SOURCE_NAMES[s] || s}</button>`;
   }).join('');
   const safe = `<label class="safe">Safe search
       <select id="safe">${['strict', 'moderate', 'off'].map(l => `<option value="${l}" ${state.safe === l ? 'selected' : ''}>${{ strict: 'Strict', moderate: 'Moderate', off: 'Off (18+)' }[l]}</option>`).join('')}</select></label>`;
-  const errs = Object.entries(state.errors).map(([s, e]) => `<span class="bad">${esc(s)}: ${esc(e)}</span>`).join(' · ');
   return `
     <form class="search" id="searchForm">
-      <input id="q" placeholder="Search GIFs: 'mind blown', 'happy dance'…" value="${esc(state.query)}" autofocus>
+      <input id="q" type="search" placeholder="Search GIFs: 'mind blown', 'happy dance'…" value="${esc(state.query)}" autofocus>
       <button class="btn" type="submit">Search</button>
     </form>
-    <div class="chips">${chips}${safe}</div>
-    <div class="note" id="note">${errs}</div>
-    ${grid(state.results, state.query ? 'Nothing found. Try other words.' : 'Search for a feeling, a show, a reaction.')}`;
+    <div class="chips">${chips}<a class="chip" id="googleWeb" href="#" title="Opens Google Images (animated) in your browser. Free: doesn't use SerpApi searches.">Google in browser ↗</a>${safe}</div>
+    <div class="note" id="note">${errorsText()}</div>`;
+}
+
+function errorsText() {
+  return Object.entries(state.errors).map(([s, e]) => `<span class="bad">${esc(SOURCE_NAMES[s] || s)}: ${esc(e)}</span>`).join(' · ');
 }
 
 function settingsView() {
@@ -222,41 +232,189 @@ function visibleSaved() {
   return state.saved.filter(g => { const text = `${g.title} ${g.source} ${SOURCE_NAMES[g.source] || ''}`.toLowerCase(); return words.every(w => text.includes(w)); });
 }
 
-function savedView() {
+function savedBar() {
   const where = DESKTOP ? ` A copy of each is kept in ${esc(state.folder)}\\Saved. <button class="link" id="openFolder">Open folder</button>` : '';
-  const list = visibleSaved();
-  const empty = state.saved.length ? 'No saved GIFs match that.' : 'Nothing saved yet. Hover a GIF and press Save.';
   return `<form class="search" onsubmit="return false"><input id="savedFilter" type="search" placeholder="Search your ${state.saved.length} saved GIFs by title or source" value="${esc(state.savedFilter)}"></form>
-    <div class="note">Saved here follows you to any device you sign in on.${where}</div>${grid(list, empty)}`;
+    <div class="note">Saved here follows you to any device you sign in on.${where}</div>`;
 }
 
-function grid(list, emptyMsg) {
-  if (!list.length) return `<div class="empty">${emptyMsg}</div>`;
+// ---------- results grid: masonry columns, still frames until hovered, endless scrolling ----------
+
+let cols = [], colH = [];
+const currentList = () => state.tab === 'search' ? state.results : visibleSaved();
+const colCount = () => Math.max(1, Math.floor((($('#results')?.clientWidth || 1000) + 12) / 252));
+
+function emptyMsg() {
+  if (state.tab === 'saved') return state.saved.length ? 'No saved GIFs match that.' : 'Nothing saved yet. Hover a GIF and press Save.';
+  if (state.searching) return 'Searching…';
+  return state.query ? 'Nothing found. Try other words.' : 'Search for a feeling, a show, a reaction.';
+}
+
+function renderGrid() {
+  const box = $('#results'); if (!box) return;
+  const list = currentList();
+  if (!list.length) { box.innerHTML = `<div class="empty">${emptyMsg()}</div>`; cols = []; return; }
+  box.innerHTML = `<div class="grid">${'<div class="col"></div>'.repeat(colCount())}</div><div id="more" class="more"></div>`;
+  cols = [...box.querySelectorAll('.col')]; colH = cols.map(() => 0);
+  appendCards(list, 0);
+  updateMore();
+}
+
+function appendCards(list, start) {
   const savedKeys = new Set(state.saved.map(key));
-  return `<div class="grid">${list.map((g, i) => `
-    <div class="card" data-i="${i}">
-      <img src="${esc(g.preview)}" alt="${esc(g.title || 'GIF')}" loading="lazy" referrerpolicy="no-referrer" ${g.width && g.height ? `width="${g.width}" height="${g.height}"` : ''} onerror="this.closest('.card').classList.add('broken')">
-      <div class="bar">
-        <span class="src">${esc(g.source)}</span>
-        <button data-act="save" class="${savedKeys.has(key(g)) ? 'saved' : ''}">${savedKeys.has(key(g)) ? 'Saved' : 'Save'}</button>
-        <button data-act="copy" title="Copy link">Copy</button>
-        <button data-act="dl" title="Download">⤓</button>
-      </div>
-    </div>`).join('')}</div>`;
+  list.slice(start).forEach(g => {
+    const k = colH.indexOf(Math.min(...colH));
+    cols[k].appendChild(makeCard(g, savedKeys.has(key(g))));
+    colH[k] += (g.width && g.height ? g.height / g.width : 1) + 0.08;
+  });
+}
+
+// First frames are drawn only for cards near the screen.
+const frameObserver = new IntersectionObserver(entries => entries.forEach(e => {
+  if (!e.isIntersecting) return;
+  frameObserver.unobserve(e.target);
+  drawFirstFrame(e.target);
+}), { rootMargin: '600px' });
+
+function makeCard(g, isSaved) {
+  const card = document.createElement('div');
+  card.className = 'card';
+  const media = document.createElement('div');
+  media.className = 'media';
+  if (g.width && g.height) media.style.aspectRatio = `${g.width} / ${g.height}`;
+  if (g.still) {
+    const im = new Image();
+    im.referrerPolicy = 'no-referrer'; im.loading = 'lazy'; im.alt = g.title || 'GIF';
+    im.onerror = () => { im.remove(); addFrame(media, g, card); };
+    im.src = g.still;
+    media.appendChild(im);
+  } else addFrame(media, g, card);
+  card.appendChild(media);
+  card.insertAdjacentHTML('beforeend', `<div class="bar">
+      <span class="src">${esc(SOURCE_NAMES[g.source] || g.source)}</span>
+      <button data-act="save" class="${isSaved ? 'saved' : ''}">${isSaved ? 'Saved' : 'Save'}</button>
+      <button data-act="copy" title="Copy link">Copy</button>
+      <button data-act="dl" title="Download">⤓</button>
+    </div>`);
+  // Animates on first hover (or tap), then keeps playing.
+  card.addEventListener('mouseenter', () => play(card, g), { once: true });
+  media.addEventListener('click', () => play(card, g));
+  card.querySelectorAll('button').forEach(b => b.onclick = () => cardAction(b, g));
+  return card;
+}
+
+function addFrame(media, g, card) {
+  const cv = document.createElement('canvas');
+  cv._gif = g; cv._card = card;
+  media.appendChild(cv);
+  frameObserver.observe(cv);
+}
+
+function drawFirstFrame(cv) {
+  const im = new Image();
+  im.referrerPolicy = 'no-referrer';
+  im.onload = () => {
+    if (cv._card.classList.contains('playing')) return;
+    cv.width = im.naturalWidth; cv.height = im.naturalHeight;
+    cv.getContext('2d').drawImage(im, 0, 0);
+    if (!cv.parentNode.style.aspectRatio) cv.parentNode.style.aspectRatio = `${im.naturalWidth} / ${im.naturalHeight}`;
+  };
+  im.onerror = () => cv._card.classList.add('broken');
+  im.src = cv._gif.preview;
+}
+
+function play(card, g) {
+  if (card.classList.contains('playing')) return;
+  card.classList.add('playing');
+  const im = new Image();
+  im.referrerPolicy = 'no-referrer'; im.alt = g.title || 'GIF';
+  im.onload = () => card.querySelector('.media').replaceChildren(im);
+  im.onerror = () => card.classList.add('broken');
+  im.src = g.preview;
+}
+
+async function cardAction(b, g) {
+  const act = b.dataset.act;
+  if (act === 'copy') { await navigator.clipboard.writeText(g.url); toast('Link copied'); }
+  if (act === 'dl' && DESKTOP) {
+    try { const r = await api(`/api/download?url=${encodeURIComponent(g.url)}&name=${encodeURIComponent(g.title || 'gif')}`); toast('Saved to ' + r.saved_to); }
+    catch (err) { toast(err.message); }
+  } else if (act === 'dl') { location.href = `/api/download?url=${encodeURIComponent(g.url)}&name=${encodeURIComponent(g.title || 'gif')}`; }
+  if (act === 'save') {
+    const existing = state.saved.find(s => key(s) === key(g));
+    try {
+      if (existing) { await api(`/api/saved/${existing.id}`, { method: 'DELETE' }); toast('Removed'); }
+      else { await api('/api/saved', { method: 'POST', body: JSON.stringify({ source: g.source, id: g.source_id ?? g.id, title: g.title, url: g.url, preview: g.preview, width: g.width, height: g.height }) }); toast('Saved'); }
+      await loadSaved();
+      const nowSaved = !existing;
+      b.classList.toggle('saved', nowSaved); b.textContent = nowSaved ? 'Saved' : 'Save';
+      const tab = $('nav [data-tab=saved]'); if (tab) tab.textContent = `Saved (${state.saved.length})`;
+      if (state.tab === 'saved') renderGrid();
+    } catch (err) { toast(err.message); }
+  }
+}
+
+// ---------- searching and loading more ----------
+
+const moreObserver = new IntersectionObserver(entries => { if (entries.some(e => e.isIntersecting)) loadMore(); }, { rootMargin: '900px' });
+
+function updateMore() {
+  const m = $('#more'); if (!m) return;
+  if (state.tab !== 'search' || !state.query) { m.textContent = ''; return; }
+  m.textContent = state.loading ? 'Loading more…' : state.more ? '' : "That's everything.";
+  if (state.more) moreObserver.observe(m);
+}
+
+async function fetchPage(page) {
+  const src = [...state.picked].join(',');
+  return api(`/api/search?q=${encodeURIComponent(state.query)}&sources=${encodeURIComponent(src)}&page=${page}`);
+}
+
+async function runSearch() {
+  state.page = 0; state.more = true; state.loading = false; state.emptyPages = 0; state.seen = new Set();
+  state.results = []; state.errors = {}; state.searching = true;
+  renderGrid(); window.scrollTo(0, 0);
+  const q = state.query;
+  try {
+    const r = await fetchPage(0);
+    if (q !== state.query) return;
+    state.results = r.results.filter(g => !state.seen.has(key(g)) && state.seen.add(key(g)));
+    state.errors = r.errors;
+    if (!r.results.length) state.more = false;
+  } catch (err) { state.errors = { search: err.message }; state.more = false; }
+  state.searching = false;
+  $('#note').innerHTML = errorsText();
+  renderGrid();
+}
+
+async function loadMore() {
+  if (state.tab !== 'search' || state.loading || !state.more || !state.query || state.searching) return;
+  state.loading = true; updateMore();
+  const q = state.query;
+  try {
+    const r = await fetchPage(state.page + 1);
+    if (q !== state.query) return;
+    state.page++;
+    const fresh = r.results.filter(g => !state.seen.has(key(g)) && state.seen.add(key(g)));
+    // Stop when the sources run dry, or keep repeating what we already have.
+    state.emptyPages = fresh.length ? 0 : state.emptyPages + 1;
+    if (!r.results.length || state.emptyPages >= 2) state.more = false;
+    const start = state.results.length;
+    state.results.push(...fresh);
+    if (cols.length) appendCards(state.results, start); else renderGrid();
+  } catch { state.more = false; }
+  state.loading = false;
+  updateMore();
+  // Still at the bottom (short page or big screen)? Keep going.
+  const m = $('#more');
+  if (state.more && m && m.getBoundingClientRect().top < innerHeight + 900) setTimeout(loadMore, 50);
 }
 
 function bindSearch() {
-  $('#searchForm').onsubmit = async e => {
+  $('#searchForm').onsubmit = e => {
     e.preventDefault();
     state.query = $('#q').value.trim();
-    if (!state.query) return;
-    $('#note').textContent = 'Searching…';
-    const src = [...state.picked].join(',');
-    try {
-      const r = await api(`/api/search?q=${encodeURIComponent(state.query)}&sources=${encodeURIComponent(src)}`);
-      state.results = r.results; state.errors = r.errors;
-    } catch (err) { state.results = []; state.errors = { search: err.message }; }
-    render();
+    if (state.query) runSearch();
   };
   $('#safe').onchange = async e => {
     const level = e.target.value;
@@ -264,36 +422,26 @@ function bindSearch() {
     try {
       state.safe = (await api('/api/settings', { method: 'PUT', body: JSON.stringify({ safe_search: level, confirm_adult: level === 'off' }) })).safe_search;
       toast(`Safe search: ${state.safe}. Saved to your account.`);
-      if (state.query) $('#searchForm').requestSubmit();
+      if (state.query) runSearch();
     } catch (err) { toast(err.message); e.target.value = state.safe; }
   };
   document.querySelectorAll('.chip[data-src]').forEach(c => c.onclick = () => {
-    const s = c.dataset.src; state.picked.has(s) ? state.picked.delete(s) : state.picked.add(s); render();
+    const s = c.dataset.src;
+    state.picked.has(s) ? state.picked.delete(s) : state.picked.add(s);
+    c.classList.toggle('on', state.picked.has(s));
+    if (state.query) runSearch();
   });
+  $('#googleWeb').onclick = e => {
+    e.preventDefault();
+    const q = $('#q').value.trim() || state.query;
+    const url = `https://www.google.com/search?tbm=isch&tbs=itp:animated&safe=${state.safe === 'off' ? 'off' : 'active'}&q=${encodeURIComponent(q ? q + ' gif' : 'gif')}`;
+    if (DESKTOP) api('/desktop/open-url', { method: 'POST', body: JSON.stringify({ url }) }).catch(err => toast(err.message));
+    else window.open(url, '_blank', 'noopener,noreferrer');
+  };
 }
 
-function bindCards() {
-  const list = state.tab === 'search' ? state.results : visibleSaved();
-  document.querySelectorAll('.card').forEach(card => {
-    const g = list[+card.dataset.i];
-    card.querySelectorAll('button').forEach(b => b.onclick = async () => {
-      const act = b.dataset.act;
-      if (act === 'copy') { await navigator.clipboard.writeText(g.url); toast('Link copied'); }
-      if (act === 'dl' && DESKTOP) {
-        try { const r = await api(`/api/download?url=${encodeURIComponent(g.url)}&name=${encodeURIComponent(g.title || 'gif')}`); toast('Saved to ' + r.saved_to); }
-        catch (err) { toast(err.message); }
-      } else if (act === 'dl') { location.href = `/api/download?url=${encodeURIComponent(g.url)}&name=${encodeURIComponent(g.title || 'gif')}`; }
-      if (act === 'save') {
-        const existing = state.saved.find(s => key(s) === key(g));
-        try {
-          if (existing) { await api(`/api/saved/${existing.id}`, { method: 'DELETE' }); toast('Removed'); }
-          else { await api('/api/saved', { method: 'POST', body: JSON.stringify({ source: g.source, id: g.source_id ?? g.id, title: g.title, url: g.url, preview: g.preview, width: g.width, height: g.height }) }); toast('Saved'); }
-          await loadSaved(); render();
-        } catch (err) { toast(err.message); }
-      }
-    });
-  });
-}
+let resizeTimer;
+addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (cols.length && colCount() !== cols.length) renderGrid(); }, 200); });
 
 async function loadSaved() { state.saved = (await api('/api/saved')).saved; }
 

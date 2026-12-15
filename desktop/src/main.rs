@@ -170,7 +170,8 @@ fn main() {
 
     let mut cfg: Config = std::fs::read_to_string(data_dir.join("config.json"))
         .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
+        // Windows PowerShell writes a byte-order mark that JSON readers reject.
+        .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok())
         .unwrap_or_default();
     if let Ok(server) = std::env::var("LOOPVAULT_SERVER") {
         cfg.run_server = false;
@@ -470,6 +471,16 @@ fn handle(app: &Desktop, req: Request<Vec<u8>>) -> Reply {
         }
         (&Method::GET, "/desktop/info") => info(app),
         (&Method::POST, "/desktop/settings") => settings(app, req.body()),
+        (&Method::POST, "/desktop/open-url") => {
+            // Only Google Images searches, opened in the default browser.
+            let v: Value = serde_json::from_slice(req.body()).unwrap_or_default();
+            let url = v["url"].as_str().unwrap_or("");
+            if !url.starts_with("https://www.google.com/search?") || url.len() > 2000 || url.contains(['"', '\n', '\r']) {
+                return fail(StatusCode::BAD_REQUEST, "can't open that address");
+            }
+            let _ = hidden_command("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
+            json_reply(StatusCode::OK, json!({ "ok": true }))
+        }
         (&Method::POST, "/desktop/open-folder") => {
             open_in_explorer(&app.folder);
             json_reply(StatusCode::OK, json!({ "ok": true }))
@@ -730,6 +741,13 @@ mod tests {
         assert_eq!(synced_file_name(&g), "Mind blown [giphy-abc].gif");
         let g = json!({ "title": "", "source": "reddit", "source_id": "x1" });
         assert_eq!(synced_file_name(&g), "reddit-x1.gif");
+    }
+
+    #[test]
+    fn config_with_bom() {
+        let text = "\u{feff}{\"serpapi_key\":\"k\"}";
+        let c: Config = serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap();
+        assert_eq!(c.serpapi_key, "k");
     }
 
     #[test]

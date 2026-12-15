@@ -22,9 +22,12 @@ Open http://localhost:8080. Without SMTP settings, sign-in links and codes print
 | Giphy | No (reads giphy.com search; set `GIPHY_API_KEY` to use the official API) |
 | Tenor | No (reads tenor.com search; Tenor's API was shut down) |
 | Bing Images (animated GIFs) | No |
-| Google Images (animated) | `SERPAPI_KEY` from serpapi.com |
+| Google Images (animated) | `SERPAPI_KEY` from serpapi.com. Results are cached for 24 hours and each search uses at most 2 SerpApi credits. The free "Google in browser" button opens the same search in your browser instead. |
 | Klipy | `KLIPY_API_KEY` |
 | Reddit | `REDDIT_CLIENT_ID` + `REDDIT_CLIENT_SECRET` |
+
+Results load as still frames and animate when you hover over them (then keep playing). Scrolling down loads more
+(Bing and Google go several pages deep; `GET /api/search?page=N`). The search bar stays at the top while you scroll.
 
 Safe search (Strict, Moderate or Off) is saved per account (`GET/PUT /api/settings`), so the website and the
 desktop app share it. Turning it off needs `confirm_adult: true` (the page asks you to confirm you're 18+).

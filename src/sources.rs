@@ -17,6 +17,9 @@ pub struct Gif {
     pub url: String,
     /// GIF shown in the results grid (smaller when the source offers one).
     pub preview: String,
+    /// A still frame shown until the mouse goes over the GIF, when the source has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub still: Option<String>,
     /// 0 when the source doesn't say.
     pub width: u32,
     pub height: u32,
@@ -57,7 +60,14 @@ pub struct Sources {
     /// Reddit "script" app id and secret; Reddit refuses searches without them.
     pub reddit_app: Option<(String, String)>,
     pub reddit_token: std::sync::Arc<std::sync::Mutex<Option<(String, std::time::Instant)>>>,
+    /// Google results by (query, safe search, page), kept a day so repeat searches don't use SerpApi credits.
+    pub google_cache: std::sync::Arc<std::sync::Mutex<GoogleCache>>,
 }
+
+type GoogleCache = std::collections::HashMap<(String, &'static str, u32), (std::time::Instant, Vec<Gif>)>;
+const GOOGLE_CACHE_FOR: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+/// Each Google page is one SerpApi search (100 results), so stop after this many.
+const GOOGLE_PAGES: u32 = 2;
 
 pub const ALL: [&str; 6] = ["giphy", "tenor", "google", "bing", "klipy", "reddit"];
 const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
@@ -75,14 +85,17 @@ impl Sources {
             .collect()
     }
 
-    pub async fn search(&self, source: &str, q: &str, safe: SafeSearch) -> Result<Vec<Gif>, String> {
+    /// One page of results; `page` starts at 0. An empty page means that source has no more.
+    pub async fn search(&self, source: &str, q: &str, safe: SafeSearch, page: u32) -> Result<Vec<Gif>, String> {
         match source {
-            "giphy" if self.giphy_key.is_some() => self.giphy_api(q, safe).await,
+            "giphy" if self.giphy_key.is_some() => self.giphy_api(q, safe, page).await,
+            // The search pages these read from only hold a first page.
+            "giphy" | "tenor" | "reddit" if page > 0 => Ok(Vec::new()),
             "giphy" => self.giphy_web(q).await,
             "tenor" => self.tenor_web(q).await,
-            "bing" => self.bing(q, safe).await,
-            "google" => self.google(q, safe).await,
-            "klipy" => self.klipy(q, safe).await,
+            "bing" => self.bing(q, safe, page).await,
+            "google" => self.google_cached(q, safe, page).await,
+            "klipy" => self.klipy(q, safe, page).await,
             "reddit" => self.reddit(q, safe).await,
             other => Err(format!("unknown source {other}")),
         }
@@ -112,7 +125,7 @@ impl Sources {
         resp.text().await.map_err(|e| e.to_string())
     }
 
-    async fn giphy_api(&self, q: &str, safe: SafeSearch) -> Result<Vec<Gif>, String> {
+    async fn giphy_api(&self, q: &str, safe: SafeSearch, page: u32) -> Result<Vec<Gif>, String> {
         let key = self.giphy_key.as_deref().ok_or("no GIPHY_API_KEY set")?;
         // R is the least restricted rating Giphy has.
         let rating = match safe {
@@ -122,7 +135,7 @@ impl Sources {
         };
         let url = url::Url::parse_with_params(
             "https://api.giphy.com/v1/gifs/search",
-            &[("api_key", key), ("q", q), ("limit", "40"), ("rating", rating)],
+            &[("api_key", key), ("q", q), ("limit", "40"), ("offset", &(page * 40).to_string()), ("rating", rating)],
         )
         .map_err(|e| e.to_string())?;
         let v = self.get_json(url, None).await?;
@@ -139,6 +152,7 @@ impl Sources {
                     title: g["title"].as_str().unwrap_or("").into(),
                     url: orig["url"].as_str()?.into(),
                     preview: small["url"].as_str().or(orig["url"].as_str())?.into(),
+                    still: g["images"]["fixed_width_still"]["url"].as_str().map(String::from),
                     width: num(&small["width"]).or(num(&orig["width"])).unwrap_or(0),
                     height: num(&small["height"]).or(num(&orig["height"])).unwrap_or(0),
                 })
@@ -156,6 +170,7 @@ impl Sources {
                 source: "giphy".into(),
                 url: format!("https://media.giphy.com/media/{id}/giphy.gif"),
                 preview: format!("https://media.giphy.com/media/{id}/200w.gif"),
+                still: Some(format!("https://media.giphy.com/media/{id}/200w_s.gif")),
                 id,
                 title: q.to_string(),
                 width: 0,
@@ -170,28 +185,57 @@ impl Sources {
         Ok(tenor_results(&page))
     }
 
-    async fn bing(&self, q: &str, safe: SafeSearch) -> Result<Vec<Gif>, String> {
+    async fn bing(&self, q: &str, safe: SafeSearch, page: u32) -> Result<Vec<Gif>, String> {
         let adlt = match safe {
             SafeSearch::Strict => "strict",
             SafeSearch::Moderate => "moderate",
             SafeSearch::Off => "off",
         };
-        let url = url::Url::parse_with_params(
-            "https://www.bing.com/images/search",
-            &[("q", q), ("qft", "+filterui:photo-animatedgif"), ("form", "IRFLTR"), ("first", "1"), ("count", "60"), ("adlt", adlt)],
-        )
+        // The first page is the normal results page; later ones come from the page's own "load more" address.
+        let first = (page * 35 + 1).to_string();
+        let url = if page == 0 {
+            url::Url::parse_with_params(
+                "https://www.bing.com/images/search",
+                &[("q", q), ("qft", "+filterui:photo-animatedgif"), ("form", "IRFLTR"), ("first", "1"), ("count", "35"), ("adlt", adlt)],
+            )
+        } else {
+            url::Url::parse_with_params(
+                "https://www.bing.com/images/async",
+                &[("q", q), ("qft", "+filterui:photo-animatedgif"), ("first", &first), ("count", "35"), ("adlt", adlt), ("mmasync", "1")],
+            )
+        }
         .map_err(|e| e.to_string())?;
         let cookie = format!("SRCHHPGUSR=ADLT={}", adlt.to_uppercase());
         let page = self.get_page(url.as_str(), Some(&cookie)).await?;
         Ok(bing_results(&page))
     }
 
-    async fn google(&self, q: &str, safe: SafeSearch) -> Result<Vec<Gif>, String> {
+    async fn google_cached(&self, q: &str, safe: SafeSearch, page: u32) -> Result<Vec<Gif>, String> {
+        if page >= GOOGLE_PAGES {
+            return Ok(Vec::new());
+        }
+        let key = (q.trim().to_lowercase(), safe.as_str(), page);
+        if let Ok(cache) = self.google_cache.lock() {
+            if let Some((at, gifs)) = cache.get(&key) {
+                if at.elapsed() < GOOGLE_CACHE_FOR {
+                    return Ok(gifs.clone());
+                }
+            }
+        }
+        let gifs = self.google(q, safe, page).await?;
+        if let Ok(mut cache) = self.google_cache.lock() {
+            cache.retain(|_, (at, _)| at.elapsed() < GOOGLE_CACHE_FOR);
+            cache.insert(key, (std::time::Instant::now(), gifs.clone()));
+        }
+        Ok(gifs)
+    }
+
+    async fn google(&self, q: &str, safe: SafeSearch, page: u32) -> Result<Vec<Gif>, String> {
         let key = self.serpapi_key.as_deref().ok_or("no SERPAPI_KEY set")?;
         let safe = if safe == SafeSearch::Off { "off" } else { "active" };
         let url = url::Url::parse_with_params(
             "https://serpapi.com/search.json",
-            &[("engine", "google_images"), ("q", q), ("tbs", "itp:animated"), ("safe", safe), ("api_key", key)],
+            &[("engine", "google_images"), ("q", q), ("tbs", "itp:animated"), ("safe", safe), ("ijn", &page.to_string()), ("api_key", key)],
         )
         .map_err(|e| e.to_string())?;
         let v = self.get_json(url, None).await?;
@@ -210,6 +254,7 @@ impl Sources {
                     title: g["title"].as_str().unwrap_or("").into(),
                     preview: url.clone(),
                     url,
+                    still: None,
                     width: num(&g["original_width"]).unwrap_or(0),
                     height: num(&g["original_height"]).unwrap_or(0),
                 })
@@ -217,7 +262,7 @@ impl Sources {
             .collect())
     }
 
-    async fn klipy(&self, q: &str, safe: SafeSearch) -> Result<Vec<Gif>, String> {
+    async fn klipy(&self, q: &str, safe: SafeSearch, page: u32) -> Result<Vec<Gif>, String> {
         let key = self.klipy_key.as_deref().ok_or("no KLIPY_API_KEY set")?;
         let filter = match safe {
             SafeSearch::Strict => "high",
@@ -226,7 +271,7 @@ impl Sources {
         };
         let url = url::Url::parse_with_params(
             &format!("https://api.klipy.com/api/v1/{key}/gifs/search"),
-            &[("q", q), ("per_page", "30"), ("content_filter", filter)],
+            &[("q", q), ("per_page", "30"), ("page", &(page + 1).to_string()), ("content_filter", filter)],
         )
         .map_err(|e| e.to_string())?;
         let v = self.get_json(url, None).await?;
@@ -246,6 +291,7 @@ impl Sources {
                     title: g["title"].as_str().unwrap_or("").into(),
                     url: full["url"].as_str()?.into(),
                     preview: small["url"].as_str()?.into(),
+                    still: None,
                     width: num(&small["width"]).unwrap_or(0),
                     height: num(&small["height"]).unwrap_or(0),
                 })
@@ -320,6 +366,7 @@ impl Sources {
                     title: d["title"].as_str().unwrap_or("").into(),
                     preview: small["url"].as_str().map(String::from).unwrap_or_else(|| url.clone()),
                     url,
+                    still: None,
                     width: num(&small["width"]).unwrap_or(0),
                     height: num(&small["height"]).unwrap_or(0),
                 })
@@ -378,6 +425,7 @@ fn collect_tenor(v: &Value, out: &mut Vec<Gif>, seen: &mut std::collections::Has
                             title: title.or(o.get("title").and_then(Value::as_str)).unwrap_or("").trim().to_string(),
                             url: full.to_string(),
                             preview: small["url"].as_str().unwrap_or(full).to_string(),
+                            still: formats["gifpreview"]["url"].as_str().map(String::from),
                             width: dims.and_then(|d| num(&d[0])).unwrap_or(0),
                             height: dims.and_then(|d| num(&d[1])).unwrap_or(0),
                         });
@@ -416,6 +464,7 @@ pub fn bing_results(page: &str) -> Vec<Gif> {
             title: v["t"].as_str().unwrap_or("").into(),
             url: url.to_string(),
             preview: url.to_string(),
+            still: None,
             width: 0,
             height: 0,
         });
