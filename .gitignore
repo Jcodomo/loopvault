@@ -1,0 +1,7 @@
+target/
+*.db
+.env
+srv.log
+*.db-*
+desktop/target/
+dist/

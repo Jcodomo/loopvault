@@ -1,0 +1,18 @@
+[package]
+name = "loopvault"
+version = "0.1.0"
+edition = "2021"
+description = "Search GIFs across Giphy, Klipy and Reddit and save them to a passwordless account"
+license = "MIT"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = "0.8"
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls", "tokio1"] }
+url = "2"
+futures = "0.3"

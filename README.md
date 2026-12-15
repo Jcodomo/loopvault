@@ -1,0 +1,47 @@
+# Loopvault
+
+Search GIFs from Giphy, Klipy and Reddit at once, and save the ones you like to an account.
+Sign in with just your email: you get a link and a 6-digit code, no password.
+
+Inspired by [ImageStash](https://github.com/BrianWeiHaoMa/ImageStash) (MIT), a Windows tray app
+for your own reaction GIFs. Loopvault is a new Rust app, not a port of its code.
+
+## Run
+
+```powershell
+copy .env.example .env   # add at least one GIF source key
+cargo run --release
+```
+
+Open http://localhost:8080. Without SMTP settings, sign-in links and codes print in the console.
+
+## API (shared by the web page and the coming desktop app)
+
+| Call | What it does |
+|---|---|
+| `POST /api/auth/request {email}` | Emails a sign-in link and code |
+| `POST /api/auth/verify {email, code, client}` | `client:"web"` sets a cookie; `client:"desktop"` returns `{token}` |
+| `GET /api/search?q=&sources=giphy,klipy` | Searches the chosen (or all enabled) sources |
+| `GET /api/saved` | Saved GIFs, newest first |
+| `GET /api/saved?since=<unix>` | Sync feed: every change after that time, with `deleted` markers and `server_time` |
+| `POST /api/saved` / `DELETE /api/saved/{id}` | Save / unsave |
+| `GET /api/download?url=&name=` | Downloads a GIF from a supported source as a file |
+
+Non-browser clients send `Authorization: Bearer <token>`.
+
+## Windows desktop app
+
+`desktop/` is a native Windows app (Rust, WebView2). Install it with `dist\Loopvault-Setup-0.1.0.exe`
+(per-user, no admin), or build the installer with `installer\Loopvault.iss` in Inno Setup after
+`cargo build --release` in `desktop/`.
+
+- **Tray and hotkey:** it lives in the tray. Ctrl+Alt+G opens it from anywhere; if another program holds that,
+  it uses the first free of Ctrl+Shift+G, Ctrl+Alt+L, Ctrl+Shift+Alt+G (Settings shows which). Closing the
+  window keeps it in the tray; Quit is in the tray menu, with "Open GIF folder" and "Start with Windows".
+- **Built-in server:** by default it runs the Loopvault server itself, on 127.0.0.1 only. No email is needed:
+  the sign-in code goes straight back to the app. GIF source keys go in Settings.
+  To share one account with the website and other PCs, turn the built-in server off in Settings and enter
+  a hosted server's address.
+- **Sync:** every saved GIF is kept in `Pictures\Loopvault\Saved`, checked every minute and after each
+  save; unsaved GIFs are removed there too. The download button saves into `Pictures\Loopvault`.
+- Settings, sign-in token and the built-in server's database: `%APPDATA%\Loopvault`.

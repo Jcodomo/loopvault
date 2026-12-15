@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Loopvault</title>
+<style>
+  :root {
+    --bg: #14110f; --panel: #1f1a17; --line: #3a312b; --text: #f3ebe3; --dim: #a8998c;
+    --accent: #ff7a45; --accent-ink: #1a0d06; --ok: #7fd18b; --bad: #ff8a80;
+    font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); min-height: 100vh; }
+  button, input { font: inherit; color: inherit; }
+  header { display: flex; align-items: center; gap: 16px; padding: 14px 24px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: color-mix(in oklab, var(--bg) 92%, transparent); backdrop-filter: blur(8px); z-index: 5; }
+  .logo { font-weight: 800; font-size: 20px; letter-spacing: -0.02em; }
+  .logo span { color: var(--accent); }
+  nav { display: flex; gap: 4px; }
+  nav button { background: none; border: 0; padding: 8px 12px; border-radius: 8px; color: var(--dim); cursor: pointer; }
+  nav button.on { background: var(--panel); color: var(--text); }
+  .who { margin-left: auto; color: var(--dim); font-size: 14px; display: flex; gap: 10px; align-items: center; }
+  .link { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0; }
+  main { max-width: 1280px; margin: 0 auto; padding: 24px; }
+  form.search { display: flex; gap: 8px; }
+  form.search input { flex: 1; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; font-size: 17px; outline: none; }
+  form.search input:focus { border-color: var(--accent); }
+  .btn { background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 12px; padding: 0 20px; font-weight: 700; cursor: pointer; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .chips { display: flex; gap: 8px; margin: 14px 0 6px; flex-wrap: wrap; }
+  .chip { border: 1px solid var(--line); background: none; border-radius: 99px; padding: 5px 12px; font-size: 14px; cursor: pointer; color: var(--dim); }
+  .chip.on { border-color: var(--accent); color: var(--text); }
+  .chip:disabled { opacity: .4; cursor: not-allowed; }
+  .note { color: var(--dim); font-size: 14px; min-height: 20px; margin: 8px 0 16px; }
+  .note .bad { color: var(--bad); }
+  .grid { columns: 4 240px; column-gap: 12px; }
+  .card { break-inside: avoid; margin-bottom: 12px; position: relative; border-radius: 12px; overflow: hidden; background: var(--panel); }
+  .card img { display: block; width: 100%; height: auto; }
+  .card .bar { position: absolute; inset: auto 0 0 0; display: flex; gap: 6px; padding: 8px; background: linear-gradient(transparent, rgba(0,0,0,.75)); opacity: 0; transition: opacity .15s; align-items: center; }
+  .card:hover .bar, .card:focus-within .bar { opacity: 1; }
+  .bar .src { font-size: 12px; color: #ddd; margin-right: auto; text-transform: capitalize; }
+  .bar button { background: rgba(255,255,255,.14); border: 0; border-radius: 8px; padding: 6px 9px; cursor: pointer; font-size: 13px; color: #fff; }
+  .bar button:hover { background: rgba(255,255,255,.28); }
+  .bar button.saved { background: var(--accent); color: var(--accent-ink); }
+  .empty { text-align: center; color: var(--dim); padding: 80px 0; }
+  .signin { max-width: 400px; margin: 10vh auto; background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 28px; }
+  .signin h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: -0.02em; }
+  .signin p { color: var(--dim); margin: 0 0 18px; line-height: 1.45; }
+  .signin input { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; outline: none; }
+  .signin input:focus { border-color: var(--accent); }
+  .signin .btn { width: 100%; padding: 12px; }
+  .code { letter-spacing: .4em; text-align: center; font-size: 22px; }
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: grid; place-items: center; z-index: 20; }
+  .modal form { width: min(460px, 92vw); max-height: 90vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 24px; }
+  .modal h2 { margin: 0 0 14px; font-size: 20px; }
+  .modal label { display: block; font-size: 13px; color: var(--dim); margin: 12px 0 4px; }
+  .modal input[type=text], .modal input[type=password] { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; outline: none; }
+  .modal .row { display: flex; gap: 10px; align-items: center; color: var(--text); font-size: 15px; }
+  .modal .actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 20px; }
+  .modal .ghost { background: none; border: 1px solid var(--line); border-radius: 12px; padding: 10px 16px; cursor: pointer; }
+  .modal .btn { padding: 10px 18px; }
+  .problems { background: #3a1d18; border: 1px solid #6b2f25; color: var(--bad); border-radius: 10px; padding: 10px 12px; font-size: 14px; margin-bottom: 14px; }
+  .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 10px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div class="toast" id="toast"></div>
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const DESKTOP = !!window.LOOPVAULT_DESKTOP;
+const state = { email: null, tab: 'search', results: [], saved: [], sources: { all: [], enabled: [] }, picked: new Set(), loginEmail: '', codeSent: false, query: '', errors: {} };
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', ...opts });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || `Error ${res.status}`);
+  return body;
+}
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2200); }
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const key = g => `${g.source}:${g.source_id ?? g.id}`;
+
+function render() {
+  const app = $('#app');
+  const modal = DESKTOP && state.settingsOpen ? settingsView() : '';
+  if (!state.email) { app.innerHTML = signinView() + modal; bindSignin(); bindSettings(); return; }
+  app.innerHTML = `
+    <header>
+      <div class="logo">loop<span>vault</span></div>
+      <nav>
+        <button data-tab="search" class="${state.tab === 'search' ? 'on' : ''}">Search</button>
+        <button data-tab="saved" class="${state.tab === 'saved' ? 'on' : ''}">Saved (${state.saved.length})</button>
+      </nav>
+      <div class="who">${esc(state.email)} ${DESKTOP ? '<button class="link" data-settings>Settings</button>' : ''} <button class="link" id="logout">Sign out</button></div>
+    </header>
+    <main>${state.tab === 'search' ? searchView() : savedView()}</main>${modal}`;
+  bindSettings();
+  app.querySelectorAll('nav button').forEach(b => b.onclick = () => { state.tab = b.dataset.tab; render(); });
+  $('#logout').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }); state.email = null; render(); };
+  if (state.tab === 'search') bindSearch();
+  const of = $('#openFolder'); if (of) of.onclick = () => api('/desktop/open-folder', { method: 'POST' });
+  bindCards();
+}
+
+function signinView() {
+  const expired = new URLSearchParams(location.search).get('login') === 'expired';
+  if (!state.codeSent) return `
+    <form class="signin" id="emailForm">
+      <h1>loop<span style="color:var(--accent)">vault</span></h1>
+      <p>Search GIFs from everywhere and keep the good ones. Enter your email and we'll send you a sign-in link. No password.</p>
+      ${expired ? '<p style="color:var(--bad)">That link has expired or was already used. Ask for a new one.</p>' : ''}
+      <input type="email" id="email" placeholder="you@example.com" required autofocus value="${esc(state.loginEmail)}">
+      ${DESKTOP && state.runServer ? '<p style="font-size:13px;margin:-4px 0 12px">Using the server built into this app: no email needed, and your saves stay on this PC. To sync between PCs, use a hosted server in <button type="button" class="link" data-settings>Settings</button>.</p>' : ''}
+      ${DESKTOP && !state.runServer ? `<p style="font-size:13px;margin:-4px 0 12px">Server: ${esc(state.server)} · <button type="button" class="link" data-settings>Settings</button></p>` : ''}
+      <button class="btn" type="submit">Email me a sign-in link</button>
+    </form>`;
+  return `
+    <form class="signin" id="codeForm">
+      <h1>Check your email</h1>
+      <p>We sent a link to <b>${esc(state.loginEmail)}</b>. Click it, or type the 6-digit code from the email here.</p>
+      <input class="code" id="code" inputmode="numeric" maxlength="6" placeholder="000000" autofocus autocomplete="one-time-code">
+      <button class="btn" type="submit">Sign in</button>
+      <p style="margin:14px 0 0"><button type="button" class="link" id="back">Use a different email</button></p>
+    </form>`;
+}
+
+function bindSignin() {
+  const ef = $('#emailForm');
+  if (ef) ef.onsubmit = async e => {
+    e.preventDefault();
+    const btn = ef.querySelector('button'); btn.disabled = true;
+    state.loginEmail = $('#email').value.trim();
+    try {
+      const r = await api('/api/auth/request', { method: 'POST', body: JSON.stringify({ email: state.loginEmail }) });
+      state.codeSent = true; render();
+      // The built-in server has no email to send, so it hands the code straight back.
+      if (r.code) { $('#code').value = r.code; $('#codeForm').requestSubmit(); }
+    }
+    catch (err) { toast(err.message); btn.disabled = false; }
+  };
+  const cf = $('#codeForm');
+  if (cf) {
+    cf.onsubmit = async e => {
+      e.preventDefault();
+      try { const r = await api('/api/auth/verify', { method: 'POST', body: JSON.stringify({ email: state.loginEmail, code: $('#code').value }) }); history.replaceState(null, '', '/'); await boot(r.email); }
+      catch (err) { toast(err.message); }
+    };
+    $('#back').onclick = () => { state.codeSent = false; render(); };
+  }
+}
+
+function searchView() {
+  const chips = state.sources.all.map(s => {
+    const on = state.sources.enabled.includes(s);
+    return `<button class="chip ${on && state.picked.has(s) ? 'on' : ''}" data-src="${s}" ${on ? '' : 'disabled title="Add an API key to turn this on"'}>${s[0].toUpperCase() + s.slice(1)}</button>`;
+  }).join('');
+  const errs = Object.entries(state.errors).map(([s, e]) => `<span class="bad">${esc(s)}: ${esc(e)}</span>`).join(' · ');
+  return `
+    <form class="search" id="searchForm">
+      <input id="q" placeholder="Search GIFs: 'mind blown', 'happy dance'…" value="${esc(state.query)}" autofocus>
+      <button class="btn" type="submit">Search</button>
+    </form>
+    <div class="chips">${chips}</div>
+    <div class="note" id="note">${errs}</div>
+    ${grid(state.results, state.query ? 'Nothing found. Try other words.' : 'Search for a feeling, a show, a reaction.')}`;
+}
+
+function settingsView() {
+  const st = state.settingsDraft;
+  const problems = (state.problems || []).map(esc).join('<br>');
+  return `<div class="modal"><form id="settingsForm">
+    <h2>Settings</h2>
+    ${problems ? `<div class="problems">${problems}</div>` : ''}
+    <label class="row"><input type="checkbox" id="runServer" ${st.run_server ? 'checked' : ''}> Run the Loopvault server inside this app</label>
+    <div id="remote" style="${st.run_server ? 'display:none' : ''}">
+      <label for="srv">Hosted server address (to sync with the website and other PCs)</label>
+      <input type="text" id="srv" placeholder="https://gifs.example.com" value="${esc(st.server && st.server !== 'https://' ? st.server : '')}">
+    </div>
+    <div id="keys" style="${st.run_server ? '' : 'display:none'}">
+      <label for="giphy">Giphy API key</label><input type="password" id="giphy" value="${esc(st.giphy_key)}" autocomplete="off">
+      <label for="klipy">Klipy API key</label><input type="password" id="klipy" value="${esc(st.klipy_key)}" autocomplete="off">
+      <label for="rid">Reddit app ID</label><input type="text" id="rid" value="${esc(st.reddit_id)}" autocomplete="off">
+      <label for="rsec">Reddit app secret</label><input type="password" id="rsec" value="${esc(st.reddit_secret)}" autocomplete="off">
+    </div>
+    <p style="color:var(--dim);font-size:13px;margin:16px 0 0">Hotkey: ${esc(state.hotkey || '')} opens Loopvault from anywhere. Closing the window keeps it in the tray. Saving restarts Loopvault.</p>
+    <div class="actions"><button type="button" class="ghost" id="cancelSettings">Cancel</button><button class="btn" type="submit">Save</button></div>
+  </form></div>`;
+}
+
+function bindSettings() {
+  document.querySelectorAll('[data-settings]').forEach(b => b.onclick = async () => {
+    state.settingsDraft = await api('/desktop/info'); state.problems = state.settingsDraft.problems; state.settingsOpen = true; render();
+  });
+  const f = $('#settingsForm'); if (!f) return;
+  $('#runServer').onchange = e => { $('#remote').style.display = e.target.checked ? 'none' : ''; $('#keys').style.display = e.target.checked ? '' : 'none'; };
+  $('#cancelSettings').onclick = () => { state.settingsOpen = false; render(); };
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const body = { run_server: $('#runServer').checked, server: $('#srv').value, giphy_key: $('#giphy').value, klipy_key: $('#klipy').value, reddit_id: $('#rid').value, reddit_secret: $('#rsec').value };
+    try { await api('/desktop/settings', { method: 'POST', body: JSON.stringify(body) }); toast('Restarting Loopvault…'); }
+    catch (err) { toast(err.message); }
+  };
+}
+
+function savedView() {
+  const where = DESKTOP ? ` A copy of each is kept in ${esc(state.folder)}\\Saved. <button class="link" id="openFolder">Open folder</button>` : '';
+  return `<div class="note">Saved here follows you to any device you sign in on.${where}</div>${grid(state.saved, 'Nothing saved yet. Hover a GIF and press Save.')}`;
+}
+
+function grid(list, emptyMsg) {
+  if (!list.length) return `<div class="empty">${emptyMsg}</div>`;
+  const savedKeys = new Set(state.saved.map(key));
+  return `<div class="grid">${list.map((g, i) => `
+    <div class="card" data-i="${i}">
+      <img src="${esc(g.preview)}" alt="${esc(g.title || 'GIF')}" loading="lazy" width="${g.width}" height="${g.height}">
+      <div class="bar">
+        <span class="src">${esc(g.source)}</span>
+        <button data-act="save" class="${savedKeys.has(key(g)) ? 'saved' : ''}">${savedKeys.has(key(g)) ? 'Saved' : 'Save'}</button>
+        <button data-act="copy" title="Copy link">Copy</button>
+        <button data-act="dl" title="Download">⤓</button>
+      </div>
+    </div>`).join('')}</div>`;
+}
+
+function bindSearch() {
+  $('#searchForm').onsubmit = async e => {
+    e.preventDefault();
+    state.query = $('#q').value.trim();
+    if (!state.query) return;
+    $('#note').textContent = 'Searching…';
+    const src = [...state.picked].join(',');
+    try {
+      const r = await api(`/api/search?q=${encodeURIComponent(state.query)}&sources=${encodeURIComponent(src)}`);
+      state.results = r.results; state.errors = r.errors;
+    } catch (err) { state.results = []; state.errors = { search: err.message }; }
+    render();
+  };
+  document.querySelectorAll('.chip[data-src]').forEach(c => c.onclick = () => {
+    const s = c.dataset.src; state.picked.has(s) ? state.picked.delete(s) : state.picked.add(s); render();
+  });
+}
+
+function bindCards() {
+  const list = state.tab === 'search' ? state.results : state.saved;
+  document.querySelectorAll('.card').forEach(card => {
+    const g = list[+card.dataset.i];
+    card.querySelectorAll('button').forEach(b => b.onclick = async () => {
+      const act = b.dataset.act;
+      if (act === 'copy') { await navigator.clipboard.writeText(g.url); toast('Link copied'); }
+      if (act === 'dl' && DESKTOP) {
+        try { const r = await api(`/api/download?url=${encodeURIComponent(g.url)}&name=${encodeURIComponent(g.title || 'gif')}`); toast('Saved to ' + r.saved_to); }
+        catch (err) { toast(err.message); }
+      } else if (act === 'dl') { location.href = `/api/download?url=${encodeURIComponent(g.url)}&name=${encodeURIComponent(g.title || 'gif')}`; }
+      if (act === 'save') {
+        const existing = state.saved.find(s => key(s) === key(g));
+        try {
+          if (existing) { await api(`/api/saved/${existing.id}`, { method: 'DELETE' }); toast('Removed'); }
+          else { await api('/api/saved', { method: 'POST', body: JSON.stringify({ source: g.source, id: g.source_id ?? g.id, title: g.title, url: g.url, preview: g.preview, width: g.width, height: g.height }) }); toast('Saved'); }
+          await loadSaved(); render();
+        } catch (err) { toast(err.message); }
+      }
+    });
+  });
+}
+
+async function loadSaved() { state.saved = (await api('/api/saved')).saved; }
+
+async function boot(email) {
+  state.email = email;
+  state.sources = await api('/api/sources');
+  state.picked = new Set(state.sources.enabled);
+  await loadSaved();
+  render();
+}
+
+(DESKTOP ? api('/desktop/info').then(i => { state.server = i.server; state.folder = i.folder; state.runServer = i.run_server; state.hotkey = i.hotkey; state.problems = i.problems; }) : Promise.resolve())
+  .then(() => api('/api/me')).then(r => boot(r.email)).catch(() => render());
+</script>
+</body>
+</html>
