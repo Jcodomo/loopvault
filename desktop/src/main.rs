@@ -91,6 +91,8 @@ struct Config {
     reddit_id: String,
     #[serde(default)]
     reddit_secret: String,
+    #[serde(default)]
+    serpapi_key: String,
 }
 
 impl Default for Config {
@@ -391,6 +393,7 @@ fn start_builtin_server(app: &Desktop, cfg: &Config) {
         giphy_key: some(&cfg.giphy_key),
         klipy_key: some(&cfg.klipy_key),
         reddit_app: some(&cfg.reddit_id).zip(some(&cfg.reddit_secret)),
+        serpapi_key: some(&cfg.serpapi_key),
         smtp: None,
         show_codes: true,
     };
@@ -499,7 +502,7 @@ fn info(app: &Desktop) -> Reply {
         json!({
             "run_server": c.run_server, "server": c.server, "folder": app.folder.display().to_string(),
             "hotkey": app.hotkey_label.lock().map(|l| l.clone()).unwrap_or_default(), "problems": problems,
-            "giphy_key": c.giphy_key, "klipy_key": c.klipy_key, "reddit_id": c.reddit_id, "reddit_secret": c.reddit_secret,
+            "giphy_key": c.giphy_key, "klipy_key": c.klipy_key, "reddit_id": c.reddit_id, "reddit_secret": c.reddit_secret, "serpapi_key": c.serpapi_key,
         }),
     )
 }
@@ -525,6 +528,7 @@ fn settings(app: &Desktop, body: &[u8]) -> Reply {
         c.klipy_key = text("klipy_key");
         c.reddit_id = text("reddit_id");
         c.reddit_secret = text("reddit_secret");
+        c.serpapi_key = text("serpapi_key");
     });
     let app = app.clone();
     std::thread::spawn(move || {

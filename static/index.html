@@ -35,7 +35,10 @@
   .note .bad { color: var(--bad); }
   .grid { columns: 4 240px; column-gap: 12px; }
   .card { break-inside: avoid; margin-bottom: 12px; position: relative; border-radius: 12px; overflow: hidden; background: var(--panel); }
-  .card img { display: block; width: 100%; height: auto; }
+  .card img { display: block; width: 100%; height: auto; min-height: 60px; }
+  .card.broken { display: none; }
+  label.safe { margin-left: auto; color: var(--dim); font-size: 14px; display: flex; gap: 8px; align-items: center; }
+  label.safe select { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; color: var(--text); }
   .card .bar { position: absolute; inset: auto 0 0 0; display: flex; gap: 6px; padding: 8px; background: linear-gradient(transparent, rgba(0,0,0,.75)); opacity: 0; transition: opacity .15s; align-items: center; }
   .card:hover .bar, .card:focus-within .bar { opacity: 1; }
   .bar .src { font-size: 12px; color: #ddd; margin-right: auto; text-transform: capitalize; }
@@ -71,7 +74,9 @@
 <script>
 const $ = (s, el = document) => el.querySelector(s);
 const DESKTOP = !!window.LOOPVAULT_DESKTOP;
-const state = { email: null, tab: 'search', results: [], saved: [], sources: { all: [], enabled: [] }, picked: new Set(), loginEmail: '', codeSent: false, query: '', errors: {} };
+const state = { email: null, tab: 'search', results: [], saved: [], sources: { all: [], enabled: [] }, picked: new Set(), loginEmail: '', codeSent: false, query: '', errors: {}, safe: 'moderate', savedFilter: '' };
+const SOURCE_NAMES = { giphy: 'Giphy', tenor: 'Tenor', google: 'Google Images', bing: 'Bing', klipy: 'Klipy', reddit: 'Reddit' };
+const KEY_HELP = { google: 'Add a SerpApi key in Settings to search Google Images', klipy: 'Add a Klipy key to turn this on', reddit: 'Add a Reddit app ID and secret to turn this on' };
 
 async function api(path, opts = {}) {
   const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', ...opts });
@@ -101,6 +106,8 @@ function render() {
   app.querySelectorAll('nav button').forEach(b => b.onclick = () => { state.tab = b.dataset.tab; render(); });
   $('#logout').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }); state.email = null; render(); };
   if (state.tab === 'search') bindSearch();
+  const sf = $('#savedFilter');
+  if (sf) sf.oninput = () => { const pos = sf.selectionStart; state.savedFilter = sf.value; render(); const n = $('#savedFilter'); n.focus(); n.setSelectionRange(pos, pos); };
   const of = $('#openFolder'); if (of) of.onclick = () => api('/desktop/open-folder', { method: 'POST' });
   bindCards();
 }
@@ -155,15 +162,17 @@ function bindSignin() {
 function searchView() {
   const chips = state.sources.all.map(s => {
     const on = state.sources.enabled.includes(s);
-    return `<button class="chip ${on && state.picked.has(s) ? 'on' : ''}" data-src="${s}" ${on ? '' : 'disabled title="Add an API key to turn this on"'}>${s[0].toUpperCase() + s.slice(1)}</button>`;
+    return `<button class="chip ${on && state.picked.has(s) ? 'on' : ''}" data-src="${s}" ${on ? '' : `disabled title="${esc(KEY_HELP[s] || 'Needs a key')}"`}>${SOURCE_NAMES[s] || s}</button>`;
   }).join('');
+  const safe = `<label class="safe">Safe search
+      <select id="safe">${['strict', 'moderate', 'off'].map(l => `<option value="${l}" ${state.safe === l ? 'selected' : ''}>${{ strict: 'Strict', moderate: 'Moderate', off: 'Off (18+)' }[l]}</option>`).join('')}</select></label>`;
   const errs = Object.entries(state.errors).map(([s, e]) => `<span class="bad">${esc(s)}: ${esc(e)}</span>`).join(' · ');
   return `
     <form class="search" id="searchForm">
       <input id="q" placeholder="Search GIFs: 'mind blown', 'happy dance'…" value="${esc(state.query)}" autofocus>
       <button class="btn" type="submit">Search</button>
     </form>
-    <div class="chips">${chips}</div>
+    <div class="chips">${chips}${safe}</div>
     <div class="note" id="note">${errs}</div>
     ${grid(state.results, state.query ? 'Nothing found. Try other words.' : 'Search for a feeling, a show, a reaction.')}`;
 }
@@ -180,7 +189,9 @@ function settingsView() {
       <input type="text" id="srv" placeholder="https://gifs.example.com" value="${esc(st.server && st.server !== 'https://' ? st.server : '')}">
     </div>
     <div id="keys" style="${st.run_server ? '' : 'display:none'}">
-      <label for="giphy">Giphy API key</label><input type="password" id="giphy" value="${esc(st.giphy_key)}" autocomplete="off">
+      <p style="color:var(--dim);font-size:13px;margin:12px 0 0">Giphy, Tenor and Bing work without keys. Keys add more sources.</p>
+      <label for="serp">SerpApi key (turns on Google Images)</label><input type="password" id="serp" value="${esc(st.serpapi_key || '')}" autocomplete="off">
+      <label for="giphy">Giphy API key (optional: official API, R-rated results with safe search off)</label><input type="password" id="giphy" value="${esc(st.giphy_key)}" autocomplete="off">
       <label for="klipy">Klipy API key</label><input type="password" id="klipy" value="${esc(st.klipy_key)}" autocomplete="off">
       <label for="rid">Reddit app ID</label><input type="text" id="rid" value="${esc(st.reddit_id)}" autocomplete="off">
       <label for="rsec">Reddit app secret</label><input type="password" id="rsec" value="${esc(st.reddit_secret)}" autocomplete="off">
@@ -199,15 +210,24 @@ function bindSettings() {
   $('#cancelSettings').onclick = () => { state.settingsOpen = false; render(); };
   f.onsubmit = async e => {
     e.preventDefault();
-    const body = { run_server: $('#runServer').checked, server: $('#srv').value, giphy_key: $('#giphy').value, klipy_key: $('#klipy').value, reddit_id: $('#rid').value, reddit_secret: $('#rsec').value };
+    const body = { run_server: $('#runServer').checked, server: $('#srv').value, giphy_key: $('#giphy').value, klipy_key: $('#klipy').value, reddit_id: $('#rid').value, reddit_secret: $('#rsec').value, serpapi_key: $('#serp').value };
     try { await api('/desktop/settings', { method: 'POST', body: JSON.stringify(body) }); toast('Restarting Loopvault…'); }
     catch (err) { toast(err.message); }
   };
 }
 
+function visibleSaved() {
+  const words = state.savedFilter.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return state.saved;
+  return state.saved.filter(g => { const text = `${g.title} ${g.source} ${SOURCE_NAMES[g.source] || ''}`.toLowerCase(); return words.every(w => text.includes(w)); });
+}
+
 function savedView() {
   const where = DESKTOP ? ` A copy of each is kept in ${esc(state.folder)}\\Saved. <button class="link" id="openFolder">Open folder</button>` : '';
-  return `<div class="note">Saved here follows you to any device you sign in on.${where}</div>${grid(state.saved, 'Nothing saved yet. Hover a GIF and press Save.')}`;
+  const list = visibleSaved();
+  const empty = state.saved.length ? 'No saved GIFs match that.' : 'Nothing saved yet. Hover a GIF and press Save.';
+  return `<form class="search" onsubmit="return false"><input id="savedFilter" type="search" placeholder="Search your ${state.saved.length} saved GIFs by title or source" value="${esc(state.savedFilter)}"></form>
+    <div class="note">Saved here follows you to any device you sign in on.${where}</div>${grid(list, empty)}`;
 }
 
 function grid(list, emptyMsg) {
@@ -215,7 +235,7 @@ function grid(list, emptyMsg) {
   const savedKeys = new Set(state.saved.map(key));
   return `<div class="grid">${list.map((g, i) => `
     <div class="card" data-i="${i}">
-      <img src="${esc(g.preview)}" alt="${esc(g.title || 'GIF')}" loading="lazy" width="${g.width}" height="${g.height}">
+      <img src="${esc(g.preview)}" alt="${esc(g.title || 'GIF')}" loading="lazy" referrerpolicy="no-referrer" ${g.width && g.height ? `width="${g.width}" height="${g.height}"` : ''} onerror="this.closest('.card').classList.add('broken')">
       <div class="bar">
         <span class="src">${esc(g.source)}</span>
         <button data-act="save" class="${savedKeys.has(key(g)) ? 'saved' : ''}">${savedKeys.has(key(g)) ? 'Saved' : 'Save'}</button>
@@ -238,13 +258,22 @@ function bindSearch() {
     } catch (err) { state.results = []; state.errors = { search: err.message }; }
     render();
   };
+  $('#safe').onchange = async e => {
+    const level = e.target.value;
+    if (level === 'off' && !confirm('Turn safe search off?\n\nSearch results can then include explicit adult content. Only do this if you are 18 or older.')) { e.target.value = state.safe; return; }
+    try {
+      state.safe = (await api('/api/settings', { method: 'PUT', body: JSON.stringify({ safe_search: level, confirm_adult: level === 'off' }) })).safe_search;
+      toast(`Safe search: ${state.safe}. Saved to your account.`);
+      if (state.query) $('#searchForm').requestSubmit();
+    } catch (err) { toast(err.message); e.target.value = state.safe; }
+  };
   document.querySelectorAll('.chip[data-src]').forEach(c => c.onclick = () => {
     const s = c.dataset.src; state.picked.has(s) ? state.picked.delete(s) : state.picked.add(s); render();
   });
 }
 
 function bindCards() {
-  const list = state.tab === 'search' ? state.results : state.saved;
+  const list = state.tab === 'search' ? state.results : visibleSaved();
   document.querySelectorAll('.card').forEach(card => {
     const g = list[+card.dataset.i];
     card.querySelectorAll('button').forEach(b => b.onclick = async () => {
@@ -272,6 +301,7 @@ async function boot(email) {
   state.email = email;
   state.sources = await api('/api/sources');
   state.picked = new Set(state.sources.enabled);
+  state.safe = (await api('/api/settings').catch(() => ({ safe_search: 'moderate' }))).safe_search;
   await loadSaved();
   render();
 }

@@ -1,7 +1,12 @@
-//! GIF search providers. Each provider turns its own API shape into `Gif`.
+//! GIF search providers. Each provider turns its own response shape into `Gif`.
+//!
+//! Giphy, Tenor and Bing work without any key by reading their public search pages
+//! (Giphy switches to its official API when a key is set). Google Images goes through
+//! SerpApi, Klipy and Reddit through their APIs; those three need keys.
 
 use serde::Serialize;
 use serde_json::Value;
+use std::net::IpAddr;
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Gif {
@@ -10,10 +15,37 @@ pub struct Gif {
     pub title: String,
     /// Full-size GIF.
     pub url: String,
-    /// Smaller GIF for the results grid.
+    /// GIF shown in the results grid (smaller when the source offers one).
     pub preview: String,
+    /// 0 when the source doesn't say.
     pub width: u32,
     pub height: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SafeSearch {
+    Strict,
+    Moderate,
+    Off,
+}
+
+impl SafeSearch {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "strict" => Some(Self::Strict),
+            "moderate" => Some(Self::Moderate),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::Moderate => "moderate",
+            Self::Off => "off",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -21,40 +53,42 @@ pub struct Sources {
     pub http: reqwest::Client,
     pub giphy_key: Option<String>,
     pub klipy_key: Option<String>,
+    pub serpapi_key: Option<String>,
     /// Reddit "script" app id and secret; Reddit refuses searches without them.
     pub reddit_app: Option<(String, String)>,
     pub reddit_token: std::sync::Arc<std::sync::Mutex<Option<(String, std::time::Instant)>>>,
 }
 
-pub const ALL: [&str; 3] = ["giphy", "klipy", "reddit"];
+pub const ALL: [&str; 6] = ["giphy", "tenor", "google", "bing", "klipy", "reddit"];
+const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 
 impl Sources {
     pub fn enabled(&self) -> Vec<&'static str> {
         ALL.iter()
             .copied()
             .filter(|s| match *s {
-                "giphy" => self.giphy_key.is_some(),
+                "google" => self.serpapi_key.is_some(),
                 "klipy" => self.klipy_key.is_some(),
                 "reddit" => self.reddit_app.is_some(),
-                _ => false,
+                _ => true,
             })
             .collect()
     }
 
-    pub async fn search(&self, source: &str, q: &str) -> Result<Vec<Gif>, String> {
+    pub async fn search(&self, source: &str, q: &str, safe: SafeSearch) -> Result<Vec<Gif>, String> {
         match source {
-            "giphy" => self.giphy(q).await,
-            "klipy" => self.klipy(q).await,
-            "reddit" => self.reddit(q).await,
+            "giphy" if self.giphy_key.is_some() => self.giphy_api(q, safe).await,
+            "giphy" => self.giphy_web(q).await,
+            "tenor" => self.tenor_web(q).await,
+            "bing" => self.bing(q, safe).await,
+            "google" => self.google(q, safe).await,
+            "klipy" => self.klipy(q, safe).await,
+            "reddit" => self.reddit(q, safe).await,
             other => Err(format!("unknown source {other}")),
         }
     }
 
-    async fn get_json(&self, url: url::Url) -> Result<Value, String> {
-        self.get_json_auth(url, None).await
-    }
-
-    async fn get_json_auth(&self, url: url::Url, bearer: Option<&str>) -> Result<Value, String> {
+    async fn get_json(&self, url: url::Url, bearer: Option<&str>) -> Result<Value, String> {
         let mut req = self.http.get(url);
         if let Some(t) = bearer {
             req = req.bearer_auth(t);
@@ -66,14 +100,32 @@ impl Sources {
         resp.json().await.map_err(|e| e.to_string())
     }
 
-    async fn giphy(&self, q: &str) -> Result<Vec<Gif>, String> {
+    async fn get_page(&self, url: &str, cookie: Option<&str>) -> Result<String, String> {
+        let mut req = self.http.get(url).header("User-Agent", BROWSER_UA).header("Accept-Language", "en-US,en;q=0.9");
+        if let Some(c) = cookie {
+            req = req.header("Cookie", c);
+        }
+        let resp = req.send().await.map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {}", resp.status()));
+        }
+        resp.text().await.map_err(|e| e.to_string())
+    }
+
+    async fn giphy_api(&self, q: &str, safe: SafeSearch) -> Result<Vec<Gif>, String> {
         let key = self.giphy_key.as_deref().ok_or("no GIPHY_API_KEY set")?;
+        // R is the least restricted rating Giphy has.
+        let rating = match safe {
+            SafeSearch::Strict => "g",
+            SafeSearch::Moderate => "pg-13",
+            SafeSearch::Off => "r",
+        };
         let url = url::Url::parse_with_params(
             "https://api.giphy.com/v1/gifs/search",
-            &[("api_key", key), ("q", q), ("limit", "30"), ("rating", "pg-13")],
+            &[("api_key", key), ("q", q), ("limit", "40"), ("rating", rating)],
         )
         .map_err(|e| e.to_string())?;
-        let v = self.get_json(url).await?;
+        let v = self.get_json(url, None).await?;
         Ok(v["data"]
             .as_array()
             .into_iter()
@@ -87,21 +139,97 @@ impl Sources {
                     title: g["title"].as_str().unwrap_or("").into(),
                     url: orig["url"].as_str()?.into(),
                     preview: small["url"].as_str().or(orig["url"].as_str())?.into(),
-                    width: num(&small["width"]).or(num(&orig["width"])).unwrap_or(200),
-                    height: num(&small["height"]).or(num(&orig["height"])).unwrap_or(200),
+                    width: num(&small["width"]).or(num(&orig["width"])).unwrap_or(0),
+                    height: num(&small["height"]).or(num(&orig["height"])).unwrap_or(0),
                 })
             })
             .collect())
     }
 
-    async fn klipy(&self, q: &str) -> Result<Vec<Gif>, String> {
-        let key = self.klipy_key.as_deref().ok_or("no KLIPY_API_KEY set")?;
+    /// Reads GIF ids from giphy.com's search page. Giphy's site applies its own rating filter.
+    async fn giphy_web(&self, q: &str) -> Result<Vec<Gif>, String> {
+        let page = self.get_page(&format!("https://giphy.com/search/{}", slug(q)), None).await?;
+        Ok(giphy_ids(&page)
+            .into_iter()
+            .take(40)
+            .map(|id| Gif {
+                source: "giphy".into(),
+                url: format!("https://media.giphy.com/media/{id}/giphy.gif"),
+                preview: format!("https://media.giphy.com/media/{id}/200w.gif"),
+                id,
+                title: q.to_string(),
+                width: 0,
+                height: 0,
+            })
+            .collect())
+    }
+
+    /// Reads results from the data tenor.com embeds in its search page (Tenor's API was shut down).
+    async fn tenor_web(&self, q: &str) -> Result<Vec<Gif>, String> {
+        let page = self.get_page(&format!("https://tenor.com/search/{}-gifs", slug(q)), None).await?;
+        Ok(tenor_results(&page))
+    }
+
+    async fn bing(&self, q: &str, safe: SafeSearch) -> Result<Vec<Gif>, String> {
+        let adlt = match safe {
+            SafeSearch::Strict => "strict",
+            SafeSearch::Moderate => "moderate",
+            SafeSearch::Off => "off",
+        };
         let url = url::Url::parse_with_params(
-            &format!("https://api.klipy.com/api/v1/{key}/gifs/search"),
-            &[("q", q), ("per_page", "30")],
+            "https://www.bing.com/images/search",
+            &[("q", q), ("qft", "+filterui:photo-animatedgif"), ("form", "IRFLTR"), ("first", "1"), ("count", "60"), ("adlt", adlt)],
         )
         .map_err(|e| e.to_string())?;
-        let v = self.get_json(url).await?;
+        let cookie = format!("SRCHHPGUSR=ADLT={}", adlt.to_uppercase());
+        let page = self.get_page(url.as_str(), Some(&cookie)).await?;
+        Ok(bing_results(&page))
+    }
+
+    async fn google(&self, q: &str, safe: SafeSearch) -> Result<Vec<Gif>, String> {
+        let key = self.serpapi_key.as_deref().ok_or("no SERPAPI_KEY set")?;
+        let safe = if safe == SafeSearch::Off { "off" } else { "active" };
+        let url = url::Url::parse_with_params(
+            "https://serpapi.com/search.json",
+            &[("engine", "google_images"), ("q", q), ("tbs", "itp:animated"), ("safe", safe), ("api_key", key)],
+        )
+        .map_err(|e| e.to_string())?;
+        let v = self.get_json(url, None).await?;
+        if let Some(e) = v["error"].as_str() {
+            return Err(e.to_string());
+        }
+        Ok(v["images_results"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|g| {
+                let url = g["original"].as_str()?.to_string();
+                Some(Gif {
+                    source: "google".into(),
+                    id: short_hash(&url),
+                    title: g["title"].as_str().unwrap_or("").into(),
+                    preview: url.clone(),
+                    url,
+                    width: num(&g["original_width"]).unwrap_or(0),
+                    height: num(&g["original_height"]).unwrap_or(0),
+                })
+            })
+            .collect())
+    }
+
+    async fn klipy(&self, q: &str, safe: SafeSearch) -> Result<Vec<Gif>, String> {
+        let key = self.klipy_key.as_deref().ok_or("no KLIPY_API_KEY set")?;
+        let filter = match safe {
+            SafeSearch::Strict => "high",
+            SafeSearch::Moderate => "medium",
+            SafeSearch::Off => "off",
+        };
+        let url = url::Url::parse_with_params(
+            &format!("https://api.klipy.com/api/v1/{key}/gifs/search"),
+            &[("q", q), ("per_page", "30"), ("content_filter", filter)],
+        )
+        .map_err(|e| e.to_string())?;
+        let v = self.get_json(url, None).await?;
         Ok(v["data"]["data"]
             .as_array()
             .into_iter()
@@ -118,8 +246,8 @@ impl Sources {
                     title: g["title"].as_str().unwrap_or("").into(),
                     url: full["url"].as_str()?.into(),
                     preview: small["url"].as_str()?.into(),
-                    width: num(&small["width"]).unwrap_or(200),
-                    height: num(&small["height"]).unwrap_or(200),
+                    width: num(&small["width"]).unwrap_or(0),
+                    height: num(&small["height"]).unwrap_or(0),
                 })
             })
             .collect())
@@ -155,21 +283,22 @@ impl Sources {
         Ok(tok)
     }
 
-    async fn reddit(&self, q: &str) -> Result<Vec<Gif>, String> {
+    async fn reddit(&self, q: &str, safe: SafeSearch) -> Result<Vec<Gif>, String> {
         let token = self.reddit_access().await?;
+        let nsfw = if safe == SafeSearch::Off { "on" } else { "off" };
         let url = url::Url::parse_with_params(
             "https://oauth.reddit.com/r/gifs+reactiongifs+HighQualityGifs+gif/search",
-            &[("q", q), ("restrict_sr", "1"), ("limit", "60"), ("sort", "relevance"), ("raw_json", "1")],
+            &[("q", q), ("restrict_sr", "1"), ("limit", "60"), ("sort", "relevance"), ("raw_json", "1"), ("include_over_18", nsfw)],
         )
         .map_err(|e| e.to_string())?;
-        let v = self.get_json_auth(url, Some(&token)).await?;
+        let v = self.get_json(url, Some(&token)).await?;
         Ok(v["data"]["children"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|c| {
                 let d = &c["data"];
-                if d["over_18"].as_bool() == Some(true) {
+                if safe != SafeSearch::Off && d["over_18"].as_bool() == Some(true) {
                     return None;
                 }
                 let gif_variant = &d["preview"]["images"][0]["variants"]["gif"];
@@ -191,24 +320,170 @@ impl Sources {
                     title: d["title"].as_str().unwrap_or("").into(),
                     preview: small["url"].as_str().map(String::from).unwrap_or_else(|| url.clone()),
                     url,
-                    width: num(&small["width"]).unwrap_or(300),
-                    height: num(&small["height"]).unwrap_or(300),
+                    width: num(&small["width"]).unwrap_or(0),
+                    height: num(&small["height"]).unwrap_or(0),
                 })
             })
             .collect())
     }
 }
 
+// ---------- page parsers (kept separate so they can be tested on saved pages) ----------
+
+/// Unique Giphy ids in page order, from media URLs such as `media0.giphy.com/media/v1.X/ID/200w.gif`.
+pub fn giphy_ids(page: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut rest = page;
+    while let Some(i) = rest.find(".giphy.com/media/") {
+        rest = &rest[i + ".giphy.com/media/".len()..];
+        let mut parts = rest.split('/');
+        let mut id = parts.next().unwrap_or("");
+        if id.starts_with("v1.") {
+            id = parts.next().unwrap_or("");
+        }
+        let ok = id.len() >= 6 && id.len() <= 40 && id.chars().all(|c| c.is_ascii_alphanumeric());
+        if ok && seen.insert(id.to_string()) {
+            out.push(id.to_string());
+        }
+    }
+    out
+}
+
+pub fn tenor_results(page: &str) -> Vec<Gif> {
+    let Some(start) = page.find("<script id=\"store-cache\"") else { return Vec::new() };
+    let after = &page[start..];
+    let Some(open) = after.find('>') else { return Vec::new() };
+    let Some(close) = after.find("</script>") else { return Vec::new() };
+    let Ok(data) = serde_json::from_str::<Value>(&after[open + 1..close]) else { return Vec::new() };
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    collect_tenor(&data, &mut out, &mut seen);
+    out
+}
+
+fn collect_tenor(v: &Value, out: &mut Vec<Gif>, seen: &mut std::collections::HashSet<String>) {
+    match v {
+        Value::Object(o) => {
+            if let (Some(id), Some(formats)) = (o.get("id").and_then(Value::as_str), o.get("media_formats")) {
+                let full = formats["gif"]["url"].as_str().or(formats["mediumgif"]["url"].as_str());
+                if let Some(full) = full {
+                    if seen.insert(id.to_string()) {
+                        let small = &formats["tinygif"];
+                        let dims = small["dims"].as_array();
+                        let title = o.get("content_description").and_then(Value::as_str).filter(|s| !s.is_empty());
+                        out.push(Gif {
+                            source: "tenor".into(),
+                            id: id.to_string(),
+                            title: title.or(o.get("title").and_then(Value::as_str)).unwrap_or("").trim().to_string(),
+                            url: full.to_string(),
+                            preview: small["url"].as_str().unwrap_or(full).to_string(),
+                            width: dims.and_then(|d| num(&d[0])).unwrap_or(0),
+                            height: dims.and_then(|d| num(&d[1])).unwrap_or(0),
+                        });
+                    }
+                }
+                return;
+            }
+            for child in o.values() {
+                collect_tenor(child, out, seen);
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|c| collect_tenor(c, out, seen)),
+        _ => {}
+    }
+}
+
+/// Bing keeps each result's data in an HTML-escaped `m="{...}"` attribute.
+pub fn bing_results(page: &str) -> Vec<Gif> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut rest = page;
+    while let Some(i) = rest.find(" m=\"{") {
+        rest = &rest[i + 4..];
+        let Some(end) = rest.find('"') else { break };
+        let raw = unescape_html(&rest[..end]);
+        rest = &rest[end..];
+        let Ok(v) = serde_json::from_str::<Value>(&raw) else { continue };
+        let Some(url) = v["murl"].as_str() else { continue };
+        let path = url.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+        if !url.starts_with("https://") || !path.ends_with(".gif") || !seen.insert(url.to_string()) {
+            continue;
+        }
+        out.push(Gif {
+            source: "bing".into(),
+            id: v["mid"].as_str().map(String::from).unwrap_or_else(|| short_hash(url)),
+            title: v["t"].as_str().unwrap_or("").into(),
+            url: url.to_string(),
+            preview: url.to_string(),
+            width: 0,
+            height: 0,
+        });
+    }
+    out
+}
+
+fn unescape_html(s: &str) -> String {
+    s.replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+/// Words joined with dashes, the form Giphy and Tenor use in search page addresses.
+fn slug(q: &str) -> String {
+    let words: Vec<String> = q
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| url::form_urlencoded::byte_serialize(w.to_lowercase().as_bytes()).collect())
+        .collect();
+    if words.is_empty() { "gif".into() } else { words.join("-") }
+}
+
+fn short_hash(s: &str) -> String {
+    // FNV-1a: a stable id for sources that don't give one.
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
 fn num(v: &Value) -> Option<u32> {
     v.as_u64()
         .map(|n| n as u32)
+        .or_else(|| v.as_f64().map(|n| n as u32))
         .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
 }
 
-/// Hosts the download proxy may fetch from, so it can't be used to reach anything else.
-pub fn allowed_download_host(host: &str) -> bool {
-    const HOSTS: [&str; 6] = ["giphy.com", "klipy.com", "klipy.co", "redd.it", "redditmedia.com", "imgur.com"];
-    HOSTS.iter().any(|h| host == *h || host.ends_with(&format!(".{h}")))
+/// True for addresses on the public internet; the download proxy refuses everything else
+/// so it can't be used to reach this machine or its network.
+pub fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || o[0] == 0
+                || (o[0] == 100 && (64..128).contains(&o[1]))
+                || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+                || o[0] >= 240)
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_public_ip(IpAddr::V4(v4));
+            }
+            let seg = v6.segments();
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg[0] & 0xfe00) == 0xfc00
+                || (seg[0] & 0xffc0) == 0xfe80)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -216,10 +491,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn download_hosts() {
-        assert!(allowed_download_host("media2.giphy.com"));
-        assert!(allowed_download_host("i.redd.it"));
-        assert!(!allowed_download_host("evilgiphy.com"));
-        assert!(!allowed_download_host("localhost"));
+    fn public_ips() {
+        for bad in ["127.0.0.1", "10.1.2.3", "192.168.1.1", "169.254.169.254", "100.64.0.1", "::1", "fd00::1", "fe80::1", "::ffff:127.0.0.1"] {
+            assert!(!is_public_ip(bad.parse().unwrap()), "{bad}");
+        }
+        for good in ["151.101.1.1", "2606:4700::1111"] {
+            assert!(is_public_ip(good.parse().unwrap()), "{good}");
+        }
+    }
+
+    #[test]
+    fn slugs() {
+        assert_eq!(slug("Happy Dance!"), "happy-dance");
+        assert_eq!(slug("  "), "gif");
+    }
+
+    #[test]
+    fn giphy_page() {
+        let page = r#"x https://media0.giphy.com/media/v1.Y2lk/Bl10664xbIVkk/100.gif y "https://media2.giphy.com/media/Bl10664xbIVkk/200w.gif" https://media.giphy.com/media/AbCdEf12/giphy.gif"#;
+        assert_eq!(giphy_ids(page), vec!["Bl10664xbIVkk", "AbCdEf12"]);
+    }
+
+    #[test]
+    fn tenor_page() {
+        let page = r#"<script id="store-cache" type="text/x-cache">{"a":{"results":[{"id":"1","title":"","content_description":"dog dancing","media_formats":{"gif":{"url":"https://media.tenor.com/a/x.gif"},"tinygif":{"url":"https://media.tenor.com/b/x.gif","dims":[220,235]}}}]}}</script>"#;
+        let r = tenor_results(page);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].title, "dog dancing");
+        assert_eq!((r[0].width, r[0].height), (220, 235));
+    }
+
+    #[test]
+    fn bing_page() {
+        let page = r#"<a m="{&quot;murl&quot;:&quot;https://media.tenor.com/X/love.gif&quot;,&quot;t&quot;:&quot;Love &amp; joy&quot;,&quot;mid&quot;:&quot;975C&quot;}"></a><a m="{&quot;murl&quot;:&quot;https://x.com/a.jpg&quot;}">"#;
+        let r = bing_results(page);
+        assert_eq!(r.len(), 1, "only real GIFs");
+        assert_eq!(r[0].title, "Love & joy");
     }
 }

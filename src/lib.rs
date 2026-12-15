@@ -17,7 +17,7 @@ use rand::{distributions::Alphanumeric, Rng};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sources::{Gif, Sources};
+use sources::{Gif, SafeSearch, Sources};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -96,6 +96,8 @@ fn open_db(path: &str) -> rusqlite::Result<Connection> {
            UNIQUE(user_id, source, source_id));
          CREATE INDEX IF NOT EXISTS saved_sync ON saved(user_id, updated_at);",
     )?;
+    // Added in 0.2.0; fails harmlessly when the column is already there.
+    let _ = db.execute("ALTER TABLE users ADD COLUMN safe_search TEXT NOT NULL DEFAULT 'moderate'", []);
     Ok(db)
 }
 
@@ -110,6 +112,8 @@ pub struct ServerConfig {
     pub giphy_key: Option<String>,
     pub klipy_key: Option<String>,
     pub reddit_app: Option<(String, String)>,
+    /// SerpApi key, for Google Images.
+    pub serpapi_key: Option<String>,
     pub smtp: Option<Smtp>,
     /// Without email, hand the sign-in code back to the page. Only safe with `local_only`.
     pub show_codes: bool,
@@ -130,6 +134,7 @@ impl ServerConfig {
             giphy_key: env("GIPHY_API_KEY"),
             klipy_key: env("KLIPY_API_KEY"),
             reddit_app: env("REDDIT_CLIENT_ID").zip(env("REDDIT_CLIENT_SECRET")),
+            serpapi_key: env("SERPAPI_KEY"),
             smtp,
             show_codes: false,
         }
@@ -153,6 +158,7 @@ pub async fn serve(cfg: ServerConfig) -> Result<(), String> {
             klipy_key: cfg.klipy_key.clone(),
             reddit_app: cfg.reddit_app.clone(),
             reddit_token: Default::default(),
+            serpapi_key: cfg.serpapi_key.clone(),
         },
         public_url: public_url.trim_end_matches('/').to_string(),
         smtp: cfg.smtp.clone(),
@@ -162,7 +168,7 @@ pub async fn serve(cfg: ServerConfig) -> Result<(), String> {
     println!("Loopvault on {}", app.public_url);
     let enabled = app.sources.enabled();
     if enabled.is_empty() {
-        println!("No GIF sources have keys yet: add GIPHY_API_KEY, KLIPY_API_KEY or REDDIT_CLIENT_ID/SECRET");
+        println!("No GIF sources are on");
     } else {
         println!("Sources: {}", enabled.join(", "));
     }
@@ -177,6 +183,7 @@ pub async fn serve(cfg: ServerConfig) -> Result<(), String> {
         .route("/api/auth/verify", post(verify_code))
         .route("/api/auth/logout", post(logout))
         .route("/api/me", get(me))
+        .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/sources", get(list_sources))
         .route("/api/search", get(search))
         .route("/api/saved", get(list_saved).post(save))
@@ -396,17 +403,55 @@ struct SearchQuery {
     sources: Option<String>,
 }
 
-async fn search(State(app): State<App>, Query(q): Query<SearchQuery>) -> ApiResult {
+fn safe_search_of(app: &App, user_id: i64) -> SafeSearch {
+    app.db
+        .lock()
+        .ok()
+        .and_then(|db| db.query_row("SELECT safe_search FROM users WHERE id = ?1", [user_id], |r| r.get::<_, String>(0)).ok())
+        .and_then(|s| SafeSearch::parse(&s))
+        .unwrap_or(SafeSearch::Moderate)
+}
+
+async fn get_settings(State(app): State<App>, headers: HeaderMap) -> ApiResult {
+    let (user_id, _) = user_of(&app, &headers)?;
+    Ok(Json(json!({ "safe_search": safe_search_of(&app, user_id).as_str() })).into_response())
+}
+
+#[derive(Deserialize)]
+struct SettingsBody {
+    safe_search: String,
+    /// Must be true to turn safe search off.
+    #[serde(default)]
+    confirm_adult: bool,
+}
+
+async fn put_settings(State(app): State<App>, headers: HeaderMap, Json(body): Json<SettingsBody>) -> ApiResult {
+    let (user_id, _) = user_of(&app, &headers)?;
+    let level = SafeSearch::parse(&body.safe_search).ok_or_else(|| err(StatusCode::BAD_REQUEST, "safe search is strict, moderate or off"))?;
+    if level == SafeSearch::Off && !body.confirm_adult {
+        return Err(err(StatusCode::BAD_REQUEST, "confirm you are 18 or older to turn safe search off"));
+    }
+    let db = app.db.lock().map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "database busy"))?;
+    db.execute("UPDATE users SET safe_search = ?1 WHERE id = ?2", params![level.as_str(), user_id]).map_err(db_err)?;
+    Ok(Json(json!({ "safe_search": level.as_str() })).into_response())
+}
+
+async fn search(State(app): State<App>, headers: HeaderMap, Query(q): Query<SearchQuery>) -> ApiResult {
     let query = q.q.trim();
     if query.is_empty() {
         return Err(err(StatusCode::BAD_REQUEST, "type something to search for"));
     }
+    // Signed in: the account's setting. Signed out: never off.
+    let safe = match user_of(&app, &headers) {
+        Ok((user_id, _)) => safe_search_of(&app, user_id),
+        Err(_) => SafeSearch::Moderate,
+    };
     let enabled = app.sources.enabled();
     let picked: Vec<&str> = match &q.sources {
         Some(list) => enabled.iter().copied().filter(|s| list.split(',').any(|x| x.trim() == *s)).collect(),
         None => enabled,
     };
-    let results = futures::future::join_all(picked.iter().map(|s| app.sources.search(s, query))).await;
+    let results = futures::future::join_all(picked.iter().map(|s| app.sources.search(s, query, safe))).await;
 
     let mut lists: Vec<Vec<Gif>> = Vec::new();
     let mut errors = serde_json::Map::new();
@@ -428,7 +473,7 @@ async fn search(State(app): State<App>, Query(q): Query<SearchQuery>) -> ApiResu
             }
         }
     }
-    Ok(Json(json!({ "results": gifs, "errors": errors })).into_response())
+    Ok(Json(json!({ "results": gifs, "errors": errors, "safe_search": safe.as_str() })).into_response())
 }
 
 // ---------- saved GIFs (also the sync API for the desktop app) ----------
@@ -477,9 +522,9 @@ struct SaveBody {
 
 async fn save(State(app): State<App>, headers: HeaderMap, Json(g): Json<SaveBody>) -> ApiResult {
     let (user_id, _) = user_of(&app, &headers)?;
-    let host_ok = url::Url::parse(&g.url).ok().and_then(|u| u.host_str().map(sources::allowed_download_host)).unwrap_or(false);
-    if !host_ok {
-        return Err(err(StatusCode::BAD_REQUEST, "that GIF address isn't from a supported source"));
+    let https = |u: &str| u.len() <= 2048 && url::Url::parse(u).is_ok_and(|u| u.scheme() == "https");
+    if !https(&g.url) || !g.preview.as_deref().is_none_or(https) || g.source.len() > 20 || g.id.len() > 200 {
+        return Err(err(StatusCode::BAD_REQUEST, "that GIF address can't be saved"));
     }
     let db = app.db.lock().map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "database busy"))?;
     let t = now();
@@ -489,7 +534,7 @@ async fn save(State(app): State<App>, headers: HeaderMap, Json(g): Json<SaveBody
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
              ON CONFLICT(user_id, source, source_id) DO UPDATE SET deleted = 0, updated_at = ?9, title = ?4, url = ?5, preview = ?6
              RETURNING id",
-            params![user_id, g.source, g.id, g.title, g.url, g.preview.as_deref().unwrap_or(&g.url), g.width.unwrap_or(200), g.height.unwrap_or(200), t],
+            params![user_id, g.source, g.id, g.title, g.url, g.preview.as_deref().unwrap_or(&g.url), g.width.unwrap_or(0), g.height.unwrap_or(0), t],
             |r| r.get(0),
         )
         .map_err(db_err)?;
@@ -517,12 +562,41 @@ struct DownloadQuery {
     name: Option<String>,
 }
 
-async fn download(State(app): State<App>, Query(q): Query<DownloadQuery>) -> ApiResult {
-    let parsed = url::Url::parse(&q.url).map_err(|_| err(StatusCode::BAD_REQUEST, "bad address"))?;
-    if parsed.scheme() != "https" || !parsed.host_str().map(sources::allowed_download_host).unwrap_or(false) {
-        return Err(err(StatusCode::BAD_REQUEST, "that address isn't from a supported source"));
+/// Fetches a GIF from any public https address. Every hop, redirects included, must resolve to a
+/// public internet address, and the connection goes to the address that was checked.
+async fn fetch_public(mut target: url::Url) -> Result<reqwest::Response, (StatusCode, Json<Value>)> {
+    for _ in 0..5 {
+        if target.scheme() != "https" {
+            return Err(err(StatusCode::BAD_REQUEST, "only https addresses can be downloaded"));
+        }
+        let host = target.host_str().ok_or_else(|| err(StatusCode::BAD_REQUEST, "bad address"))?.to_string();
+        let port = target.port_or_known_default().unwrap_or(443);
+        let addr = tokio::net::lookup_host((host.as_str(), port))
+            .await
+            .map_err(|_| err(StatusCode::BAD_GATEWAY, "couldn't find that site"))?
+            .find(|a| sources::is_public_ip(a.ip()))
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "that address isn't on the public internet"))?;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve(&host, addr)
+            .timeout(std::time::Duration::from_secs(30))
+            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) loopvault/0.2")
+            .build()
+            .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "download failed"))?;
+        let resp = client.get(target.clone()).send().await.map_err(|_| err(StatusCode::BAD_GATEWAY, "couldn't fetch the GIF"))?;
+        if resp.status().is_redirection() {
+            let next = resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()).and_then(|l| target.join(l).ok());
+            target = next.ok_or_else(|| err(StatusCode::BAD_GATEWAY, "bad redirect"))?;
+            continue;
+        }
+        return Ok(resp);
     }
-    let resp = app.sources.http.get(parsed).send().await.map_err(|_| err(StatusCode::BAD_GATEWAY, "couldn't fetch the GIF"))?;
+    Err(err(StatusCode::BAD_GATEWAY, "too many redirects"))
+}
+
+async fn download(Query(q): Query<DownloadQuery>) -> ApiResult {
+    let parsed = url::Url::parse(&q.url).map_err(|_| err(StatusCode::BAD_REQUEST, "bad address"))?;
+    let resp = fetch_public(parsed).await?;
     if !resp.status().is_success() {
         return Err(err(StatusCode::BAD_GATEWAY, "the source refused the download"));
     }
@@ -530,6 +604,9 @@ async fn download(State(app): State<App>, Query(q): Query<DownloadQuery>) -> Api
         return Err(err(StatusCode::PAYLOAD_TOO_LARGE, "GIF is too large"));
     }
     let bytes = resp.bytes().await.map_err(|_| err(StatusCode::BAD_GATEWAY, "download interrupted"))?;
+    if bytes.len() > 40 * 1024 * 1024 {
+        return Err(err(StatusCode::PAYLOAD_TOO_LARGE, "GIF is too large"));
+    }
     let stem: String = q
         .name
         .unwrap_or_else(|| "gif".into())

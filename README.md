@@ -1,6 +1,6 @@
 # Loopvault
 
-Search GIFs from Giphy, Klipy and Reddit at once, and save the ones you like to an account.
+Search GIFs from Giphy, Tenor, Google Images, Bing, Klipy and Reddit at once, and save the ones you like to an account.
 Sign in with just your email: you get a link and a 6-digit code, no password.
 
 Inspired by [ImageStash](https://github.com/BrianWeiHaoMa/ImageStash) (MIT), a Windows tray app
@@ -15,6 +15,24 @@ cargo run --release
 
 Open http://localhost:8080. Without SMTP settings, sign-in links and codes print in the console.
 
+## Sources and safe search
+
+| Source | Key needed? |
+|---|---|
+| Giphy | No (reads giphy.com search; set `GIPHY_API_KEY` to use the official API) |
+| Tenor | No (reads tenor.com search; Tenor's API was shut down) |
+| Bing Images (animated GIFs) | No |
+| Google Images (animated) | `SERPAPI_KEY` from serpapi.com |
+| Klipy | `KLIPY_API_KEY` |
+| Reddit | `REDDIT_CLIENT_ID` + `REDDIT_CLIENT_SECRET` |
+
+Safe search (Strict, Moderate or Off) is saved per account (`GET/PUT /api/settings`), so the website and the
+desktop app share it. Turning it off needs `confirm_adult: true` (the page asks you to confirm you're 18+).
+Signed-out searches are always at least Moderate. With it off, Bing, Google, Reddit and Klipy return unfiltered
+results; Giphy goes up to its R rating with a key; giphy.com and tenor.com apply their own site filter.
+
+Saved GIFs can come from any site. The download button fetches only public internet addresses.
+
 ## API (shared by the web page and the coming desktop app)
 
 | Call | What it does |
@@ -23,6 +41,7 @@ Open http://localhost:8080. Without SMTP settings, sign-in links and codes print
 | `POST /api/auth/verify {email, code, client}` | `client:"web"` sets a cookie; `client:"desktop"` returns `{token}` |
 | `GET /api/search?q=&sources=giphy,klipy` | Searches the chosen (or all enabled) sources |
 | `GET /api/saved` | Saved GIFs, newest first |
+| `GET/PUT /api/settings` | The account's safe search level |
 | `GET /api/saved?since=<unix>` | Sync feed: every change after that time, with `deleted` markers and `server_time` |
 | `POST /api/saved` / `DELETE /api/saved/{id}` | Save / unsave |
 | `GET /api/download?url=&name=` | Downloads a GIF from a supported source as a file |
