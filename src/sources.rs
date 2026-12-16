@@ -69,7 +69,7 @@ const GOOGLE_CACHE_FOR: std::time::Duration = std::time::Duration::from_secs(24 
 /// Each Google page is one SerpApi search (100 results), so stop after this many.
 const GOOGLE_PAGES: u32 = 2;
 
-pub const ALL: [&str; 6] = ["giphy", "tenor", "google", "bing", "klipy", "reddit"];
+pub const ALL: [&str; 7] = ["giphy", "tenor", "imgur", "google", "bing", "klipy", "reddit"];
 const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 
 impl Sources {
@@ -94,6 +94,7 @@ impl Sources {
             "giphy" => self.giphy_web(q).await,
             "tenor" => self.tenor_web(q).await,
             "bing" => self.bing(q, safe, page).await,
+            "imgur" => self.imgur(q, page).await,
             "google" => self.google_cached(q, safe, page).await,
             "klipy" => self.klipy(q, safe, page).await,
             "reddit" => self.reddit(q, safe).await,
@@ -177,6 +178,16 @@ impl Sources {
                 height: 0,
             })
             .collect())
+    }
+
+    /// Reads imgur.com's own search page, filtered to animated posts. Imgur hides mature posts from signed-out visitors.
+    async fn imgur(&self, q: &str, page: u32) -> Result<Vec<Gif>, String> {
+        let url = url::Url::parse_with_params(
+            &format!("https://imgur.com/search/score/all/page/{page}"),
+            &[("scrolled", ""), ("q", q), ("q_type", "anigif")],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(imgur_results(&self.get_page(url.as_str(), None).await?))
     }
 
     /// Reads results from the data tenor.com embeds in its search page (Tenor's API was shut down).
@@ -378,6 +389,42 @@ impl Sources {
 // ---------- page parsers (kept separate so they can be tested on saved pages) ----------
 
 /// Unique Giphy ids in page order, from media URLs such as `media0.giphy.com/media/v1.X/ID/200w.gif`.
+/// Posts on an imgur.com search page: the cover image id comes from its thumbnail (`//i.imgur.com/<id>b.jpg`).
+pub fn imgur_results(page: &str) -> Vec<Gif> {
+    let mut out = Vec::new();
+    for post in page.split("class=\"post\"").skip(1) {
+        let Some(at) = post.find("src=\"//i.imgur.com/") else { continue };
+        let rest = &post[at + 19..];
+        let Some(end) = rest.find(['.', '"']) else { continue };
+        let thumb = &rest[..end];
+        // The thumbnail adds one size letter to the image id.
+        if thumb.len() < 6 || !thumb.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            continue;
+        }
+        let id = &thumb[..thumb.len() - 1];
+        let title = post
+            .find("alt=\"")
+            .and_then(|i| post[i + 5..].split('"').next())
+            .map(unescape_html)
+            .unwrap_or_default();
+        if out.iter().any(|g: &Gif| g.id == id) {
+            continue;
+        }
+        out.push(Gif {
+            source: "imgur".into(),
+            id: id.to_string(),
+            title,
+            url: format!("https://i.imgur.com/{id}.gif"),
+            // Imgur's GIFs can be hundreds of MB; its MP4 copy plays the same and is far smaller.
+            preview: format!("https://i.imgur.com/{id}.mp4"),
+            still: Some(format!("https://i.imgur.com/{id}m.jpg")),
+            width: 0,
+            height: 0,
+        });
+    }
+    out
+}
+
 pub fn giphy_ids(page: &str) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
@@ -568,6 +615,17 @@ mod tests {
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].title, "dog dancing");
         assert_eq!((r[0].width, r[0].height), (220, 235));
+    }
+
+    #[test]
+    fn imgur_page() {
+        let page = r#"<div id="JXbsDMP" class="post"><a href="/gallery/JXbsDMP"><img alt="Paco &amp; dance" src="//i.imgur.com/AbCdEfGb.jpg" /></a></div>
+            <div id="x" class="post"><img alt="bad" src="//example.com/x.jpg" /></div>"#;
+        let r = imgur_results(page);
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].id, "AbCdEfG");
+        assert_eq!(r[0].title, "Paco & dance");
+        assert_eq!(r[0].preview, "https://i.imgur.com/AbCdEfG.mp4");
     }
 
     #[test]

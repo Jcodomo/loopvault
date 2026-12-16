@@ -22,9 +22,12 @@ Open http://localhost:8080. Without SMTP settings, sign-in links and codes print
 | Giphy | No (reads giphy.com search; set `GIPHY_API_KEY` to use the official API) |
 | Tenor | No (reads tenor.com search; Tenor's API was shut down) |
 | Bing Images (animated GIFs) | No |
+| Imgur | none (reads imgur.com's animated search; plays Imgur's MP4 copy, which is much smaller) |
 | Google Images (animated) | `SERPAPI_KEY` from serpapi.com. Results are cached for 24 hours and each search uses at most 2 SerpApi credits. The free "Google in browser" button opens the same search in your browser instead. |
 | Klipy | `KLIPY_API_KEY` |
 | Reddit | `REDDIT_CLIENT_ID` + `REDDIT_CLIENT_SECRET` |
+
+Themes: Dark, Light and OLED black (picker in the header, remembered per device).
 
 Results load as still frames and animate when you hover over them (then keep playing). Scrolling down loads more
 (Bing and Google go several pages deep; `GET /api/search?page=N`). The search bar stays at the top while you scroll.

@@ -5,84 +5,110 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Loopvault</title>
 <style>
-  :root {
-    --bg: #14110f; --panel: #1f1a17; --line: #3a312b; --text: #f3ebe3; --dim: #a8998c;
-    --accent: #ff7a45; --accent-ink: #1a0d06; --ok: #7fd18b; --bad: #ff8a80;
-    font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  /* GitHub's structure and type, Imgur's cards and green. */
+  :root, [data-theme=dark] {
+    --bg: #0d1117; --panel: #161b22; --raised: #21262d; --line: #30363d; --text: #e6edf3; --dim: #8d96a0;
+    --accent: #1bb76e; --accent-hover: #20cc7b; --accent-ink: #04140c; --link: #4493f8; --ok: #3fb950; --bad: #f85149;
+    --hdr-bg: #010409; --shadow: 0 8px 24px rgba(1,4,9,.6); --tag: rgba(56,139,253,.15);
   }
+  [data-theme=light] {
+    --bg: #f6f8fa; --panel: #ffffff; --raised: #f6f8fa; --line: #d1d9e0; --text: #1f2328; --dim: #59636e;
+    --accent: #1a7f37; --accent-hover: #1c8c3c; --accent-ink: #ffffff; --link: #0969da; --ok: #1a7f37; --bad: #d1242f;
+    --hdr-bg: #ffffff; --shadow: 0 8px 24px rgba(140,149,159,.2); --tag: #ddf4ff;
+  }
+  [data-theme=oled] {
+    --bg: #000000; --panel: #000000; --raised: #0d0d0d; --line: #1f1f1f; --text: #f0f0f0; --dim: #8a8a8a;
+    --accent: #1bb76e; --accent-hover: #20cc7b; --accent-ink: #000000; --link: #58a6ff; --ok: #3fb950; --bad: #ff6b61;
+    --hdr-bg: #000000; --shadow: none; --tag: #0d1a2b;
+  }
+  :root { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; font-size: 14px; color-scheme: dark; }
+  [data-theme=light] { color-scheme: light; }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--text); min-height: 100vh; }
-  button, input { font: inherit; color: inherit; }
-  header { display: flex; align-items: center; gap: 16px; padding: 14px 24px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: color-mix(in oklab, var(--bg) 92%, transparent); backdrop-filter: blur(8px); z-index: 5; }
-  .logo { font-weight: 800; font-size: 20px; letter-spacing: -0.02em; }
+  body { margin: 0; background: var(--bg); color: var(--text); min-height: 100vh; line-height: 1.5; }
+  button, input, select { font: inherit; color: inherit; }
+  header { display: flex; align-items: center; gap: 16px; padding: 0 24px; height: 60px; background: var(--hdr-bg); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+  .logo { font-weight: 800; font-size: 20px; letter-spacing: -0.03em; display: flex; align-items: center; }
+  .logo::before { content: ""; width: 22px; height: 22px; margin-right: 8px; border-radius: 6px; background: linear-gradient(135deg, var(--accent), #2f81f7); }
   .logo span { color: var(--accent); }
-  nav { display: flex; gap: 4px; }
-  nav button { background: none; border: 0; padding: 8px 12px; border-radius: 8px; color: var(--dim); cursor: pointer; }
-  nav button.on { background: var(--panel); color: var(--text); }
-  .who { margin-left: auto; color: var(--dim); font-size: 14px; display: flex; gap: 10px; align-items: center; }
-  .link { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 0; }
-  main { max-width: 1280px; margin: 0 auto; padding: 24px; }
+  nav { display: flex; gap: 4px; align-self: stretch; }
+  nav button { background: none; border: 0; padding: 0 12px; color: var(--dim); cursor: pointer; position: relative; display: flex; align-items: center; gap: 8px; }
+  nav button:hover { color: var(--text); }
+  nav button.on { color: var(--text); font-weight: 600; }
+  nav button.on::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; border-radius: 2px; background: #fd8c73; }
+  .count { background: var(--raised); border: 1px solid var(--line); border-radius: 2em; padding: 0 7px; font-size: 12px; font-weight: 500; line-height: 18px; color: var(--text); }
+  .who { margin-left: auto; color: var(--dim); display: flex; gap: 12px; align-items: center; }
+  .link { background: none; border: 0; color: var(--link); cursor: pointer; padding: 0; }
+  .link:hover { text-decoration: underline; }
+  select.theme, label.safe select { background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 3px 8px; color: var(--text); cursor: pointer; }
+  main { max-width: 1400px; margin: 0 auto; padding: 0 24px 24px; }
   form.search { display: flex; gap: 8px; }
-  form.search input { flex: 1; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; font-size: 17px; outline: none; }
-  form.search input:focus { border-color: var(--accent); }
-  .btn { background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 12px; padding: 0 20px; font-weight: 700; cursor: pointer; }
+  form.search input { flex: 1; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 9px 12px; font-size: 16px; outline: none; }
+  form.search input:focus { border-color: var(--link); box-shadow: 0 0 0 3px color-mix(in srgb, var(--link) 30%, transparent); }
+  .btn { background: var(--accent); color: var(--accent-ink); border: 1px solid rgba(240,246,252,.1); border-radius: 6px; padding: 0 18px; font-weight: 600; cursor: pointer; }
+  .btn:hover { background: var(--accent-hover); }
   .btn:disabled { opacity: .5; cursor: default; }
-  .chips { display: flex; gap: 8px; margin: 14px 0 6px; flex-wrap: wrap; }
-  .chip { border: 1px solid var(--line); background: none; border-radius: 99px; padding: 5px 12px; font-size: 14px; cursor: pointer; color: var(--dim); }
-  .chip.on { border-color: var(--accent); color: var(--text); }
+  .chips { display: flex; gap: 6px; margin: 12px 0 4px; flex-wrap: wrap; align-items: center; }
+  .chip { border: 1px solid var(--line); background: var(--panel); border-radius: 2em; padding: 2px 12px; font-size: 13px; font-weight: 500; cursor: pointer; color: var(--dim); line-height: 22px; }
+  .chip:hover { border-color: var(--dim); }
+  .chip.on { background: var(--tag); border-color: transparent; color: var(--link); }
   .chip:disabled { opacity: .4; cursor: not-allowed; }
-  .note { color: var(--dim); font-size: 14px; min-height: 20px; margin: 8px 0 16px; }
+  .note { color: var(--dim); font-size: 13px; min-height: 20px; margin: 6px 0 12px; }
   .note .bad { color: var(--bad); }
+  label.safe { margin-left: auto; color: var(--dim); font-size: 13px; display: flex; gap: 8px; align-items: center; }
   main { padding-top: 0; }
-  .sticky { position: sticky; top: var(--hdr, 61px); z-index: 4; background: var(--bg); padding: 16px 0 2px; margin: 0 -4px; padding-left: 4px; padding-right: 4px; }
-  .grid { display: flex; gap: 12px; align-items: flex-start; }
-  .col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
-  .card { position: relative; border-radius: 12px; overflow: hidden; background: var(--panel); }
-  .media { position: relative; min-height: 80px; cursor: pointer; }
-  .media img, .media canvas { display: block; width: 100%; height: auto; }
-  .card:not(.playing) .media::after { content: "GIF"; position: absolute; top: 8px; left: 8px; font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 2px 6px; border-radius: 6px; background: rgba(0,0,0,.55); color: #fff; }
-  .more { text-align: center; color: var(--dim); padding: 28px 0 60px; font-size: 14px; }
-  a.chip { text-decoration: none; }
+  .sticky { position: sticky; top: var(--hdr, 61px); z-index: 4; background: var(--bg); padding: 16px 4px 2px; margin: 0 -4px; border-bottom: 1px solid transparent; }
+  .grid { display: flex; gap: 16px; align-items: flex-start; }
+  .col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+  .card { position: relative; border-radius: 6px; overflow: hidden; background: var(--panel); border: 1px solid var(--line); transition: border-color .15s, transform .15s, box-shadow .15s; }
+  .card:hover { border-color: var(--dim); transform: translateY(-2px); box-shadow: var(--shadow); }
   .card.broken { display: none; }
-  label.safe { margin-left: auto; color: var(--dim); font-size: 14px; display: flex; gap: 8px; align-items: center; }
-  label.safe select { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 5px 8px; color: var(--text); }
-  .card .bar { position: absolute; inset: auto 0 0 0; display: flex; gap: 6px; padding: 8px; background: linear-gradient(transparent, rgba(0,0,0,.75)); opacity: 0; transition: opacity .15s; align-items: center; }
+  .media { position: relative; min-height: 80px; cursor: pointer; background: var(--raised); }
+  .media img, .media canvas, .media video { display: block; width: 100%; height: auto; }
+  .card:not(.playing) .media::after { content: "GIF"; position: absolute; top: 8px; left: 8px; font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 1px 6px; border-radius: 4px; background: rgba(0,0,0,.6); color: #fff; }
+  .meta { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line); }
+  .meta .title { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .meta .src { font-size: 11px; color: var(--dim); border: 1px solid var(--line); border-radius: 2em; padding: 0 7px; }
+  .card .bar { position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; opacity: 0; transition: opacity .15s; }
   .card:hover .bar, .card:focus-within .bar { opacity: 1; }
-  .bar .src { font-size: 12px; color: #ddd; margin-right: auto; text-transform: capitalize; }
-  .bar button { background: rgba(255,255,255,.14); border: 0; border-radius: 8px; padding: 6px 9px; cursor: pointer; font-size: 13px; color: #fff; }
-  .bar button:hover { background: rgba(255,255,255,.28); }
-  .bar button.saved { background: var(--accent); color: var(--accent-ink); }
-  .empty { text-align: center; color: var(--dim); padding: 80px 0; }
-  .signin { max-width: 400px; margin: 10vh auto; background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 28px; }
-  .signin h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: -0.02em; }
-  .signin p { color: var(--dim); margin: 0 0 18px; line-height: 1.45; }
-  .signin input { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; outline: none; }
-  .signin input:focus { border-color: var(--accent); }
-  .signin .btn { width: 100%; padding: 12px; }
-  .code { letter-spacing: .4em; text-align: center; font-size: 22px; }
-  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: grid; place-items: center; z-index: 20; }
-  .modal form { width: min(460px, 92vw); max-height: 90vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 24px; }
-  .modal h2 { margin: 0 0 14px; font-size: 20px; }
-  .modal label { display: block; font-size: 13px; color: var(--dim); margin: 12px 0 4px; }
-  .modal input[type=text], .modal input[type=password] { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; outline: none; }
-  .modal .row { display: flex; gap: 10px; align-items: center; color: var(--text); font-size: 15px; }
-  .modal .actions { display: flex; gap: 10px; justify-content: flex-end; margin-top: 20px; }
-  .modal .ghost { background: none; border: 1px solid var(--line); border-radius: 12px; padding: 10px 16px; cursor: pointer; }
-  .modal .btn { padding: 10px 18px; }
-  .problems { background: #3a1d18; border: 1px solid #6b2f25; color: var(--bad); border-radius: 10px; padding: 10px 12px; font-size: 14px; margin-bottom: 14px; }
-  .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 10px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .bar button { background: rgba(13,17,23,.8); border: 1px solid rgba(240,246,252,.15); border-radius: 6px; padding: 3px 9px; cursor: pointer; font-size: 12px; font-weight: 600; color: #fff; backdrop-filter: blur(6px); }
+  .bar button:hover { background: rgba(48,54,61,.95); }
+  .bar button.saved { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
+  .more { text-align: center; color: var(--dim); padding: 28px 0 60px; font-size: 13px; }
+  a.chip { text-decoration: none; }
+  .empty { text-align: center; color: var(--dim); padding: 80px 0; border: 1px dashed var(--line); border-radius: 6px; margin-top: 8px; }
+  .signin { max-width: 340px; margin: 12vh auto; }
+  .signin .box { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 20px; }
+  .signin h1 { margin: 0 0 16px; font-size: 24px; font-weight: 300; text-align: center; letter-spacing: -0.01em; }
+  .signin p { color: var(--dim); margin: 0 0 14px; }
+  .signin input { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; margin-bottom: 12px; outline: none; font-size: 15px; }
+  .signin input:focus { border-color: var(--link); box-shadow: 0 0 0 3px color-mix(in srgb, var(--link) 30%, transparent); }
+  .signin .btn { width: 100%; padding: 7px; }
+  .code { letter-spacing: .4em; text-align: center; font-size: 22px !important; }
+  .modal { position: fixed; inset: 0; background: rgba(1,4,9,.7); display: grid; place-items: center; z-index: 20; }
+  .modal form { width: min(460px, 92vw); max-height: 90vh; overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 20px; box-shadow: var(--shadow); }
+  .modal h2 { margin: 0 0 12px; font-size: 18px; font-weight: 600; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+  .modal label { display: block; font-size: 13px; font-weight: 600; margin: 12px 0 4px; }
+  .modal input[type=text], .modal input[type=password] { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 10px; outline: none; }
+  .modal .row { display: flex; gap: 10px; align-items: center; font-weight: 400; }
+  .modal .actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 20px; }
+  .modal .ghost { background: var(--raised); border: 1px solid var(--line); border-radius: 6px; padding: 5px 16px; cursor: pointer; font-weight: 600; }
+  .modal .btn { padding: 5px 16px; }
+  .problems { background: color-mix(in srgb, var(--bad) 12%, transparent); border: 1px solid color-mix(in srgb, var(--bad) 40%, transparent); color: var(--bad); border-radius: 6px; padding: 10px 12px; font-size: 13px; margin-bottom: 14px; }
+  .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--raised); border: 1px solid var(--line); color: var(--text); padding: 8px 16px; border-radius: 6px; font-size: 13px; box-shadow: var(--shadow); opacity: 0; transition: opacity .2s; pointer-events: none; }
   .toast.show { opacity: 1; }
-  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } .card:hover { transform: none; } }
 </style>
 </head>
 <body>
 <div id="app"></div>
 <div class="toast" id="toast"></div>
 <script>
+const THEME_KEY = 'loopvault-theme';
+document.documentElement.dataset.theme = localStorage.getItem(THEME_KEY) || 'dark';
 const $ = (s, el = document) => el.querySelector(s);
 const DESKTOP = !!window.LOOPVAULT_DESKTOP;
 const state = { email: null, tab: 'search', results: [], saved: [], sources: { all: [], enabled: [] }, picked: new Set(), loginEmail: '', codeSent: false, query: '', errors: {}, safe: 'moderate', savedFilter: '' };
-const SOURCE_NAMES = { giphy: 'Giphy', tenor: 'Tenor', google: 'Google Images', bing: 'Bing', klipy: 'Klipy', reddit: 'Reddit' };
+const SOURCE_NAMES = { giphy: 'Giphy', tenor: 'Tenor', imgur: 'Imgur', google: 'Google Images', bing: 'Bing', klipy: 'Klipy', reddit: 'Reddit' };
 const KEY_HELP = { google: 'Add a SerpApi key in Settings to search Google Images', klipy: 'Add a Klipy key to turn this on', reddit: 'Add a Reddit app ID and secret to turn this on' };
 
 async function api(path, opts = {}) {
@@ -104,13 +130,14 @@ function render() {
       <div class="logo">loop<span>vault</span></div>
       <nav>
         <button data-tab="search" class="${state.tab === 'search' ? 'on' : ''}">Search</button>
-        <button data-tab="saved" class="${state.tab === 'saved' ? 'on' : ''}">Saved (${state.saved.length})</button>
+        <button data-tab="saved" class="${state.tab === 'saved' ? 'on' : ''}">Saved <span class="count" id="savedCount">${state.saved.length}</span></button>
       </nav>
-      <div class="who">${esc(state.email)} ${DESKTOP ? '<button class="link" data-settings>Settings</button>' : ''} <button class="link" id="logout">Sign out</button></div>
+      <div class="who"><select class="theme" id="theme" title="Theme">${[['dark','Dark'],['light','Light'],['oled','OLED black']].map(([v,l]) => `<option value="${v}" ${document.documentElement.dataset.theme === v ? 'selected' : ''}>${l}</option>`).join('')}</select> ${esc(state.email)} ${DESKTOP ? '<button class="link" data-settings>Settings</button>' : ''} <button class="link" id="logout">Sign out</button></div>
     </header>
     <main><div class="sticky">${state.tab === 'search' ? searchBar() : savedBar()}</div><div id="results"></div></main>${modal}`;
   document.documentElement.style.setProperty('--hdr', $('header').offsetHeight + 'px');
   bindSettings();
+  $('#theme').onchange = e => { document.documentElement.dataset.theme = e.target.value; localStorage.setItem(THEME_KEY, e.target.value); };
   app.querySelectorAll('nav button').forEach(b => b.onclick = () => { state.tab = b.dataset.tab; render(); });
   $('#logout').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }); state.email = null; render(); };
   if (state.tab === 'search') bindSearch();
@@ -124,22 +151,22 @@ function signinView() {
   const expired = new URLSearchParams(location.search).get('login') === 'expired';
   if (!state.codeSent) return `
     <form class="signin" id="emailForm">
-      <h1>loop<span style="color:var(--accent)">vault</span></h1>
+      <h1>Sign in to loop<b style="color:var(--accent)">vault</b></h1><div class="box">
       <p>Search GIFs from everywhere and keep the good ones. Enter your email and we'll send you a sign-in link. No password.</p>
       ${expired ? '<p style="color:var(--bad)">That link has expired or was already used. Ask for a new one.</p>' : ''}
       <input type="email" id="email" placeholder="you@example.com" required autofocus value="${esc(state.loginEmail)}">
       ${DESKTOP && state.runServer ? '<p style="font-size:13px;margin:-4px 0 12px">Using the server built into this app: no email needed, and your saves stay on this PC. To sync between PCs, use a hosted server in <button type="button" class="link" data-settings>Settings</button>.</p>' : ''}
       ${DESKTOP && !state.runServer ? `<p style="font-size:13px;margin:-4px 0 12px">Server: ${esc(state.server)} · <button type="button" class="link" data-settings>Settings</button></p>` : ''}
       <button class="btn" type="submit">Email me a sign-in link</button>
-    </form>`;
+    </div></form>`;
   return `
     <form class="signin" id="codeForm">
-      <h1>Check your email</h1>
+      <h1>Check your email</h1><div class="box">
       <p>We sent a link to <b>${esc(state.loginEmail)}</b>. Click it, or type the 6-digit code from the email here.</p>
       <input class="code" id="code" inputmode="numeric" maxlength="6" placeholder="000000" autofocus autocomplete="one-time-code">
       <button class="btn" type="submit">Sign in</button>
       <p style="margin:14px 0 0"><button type="button" class="link" id="back">Use a different email</button></p>
-    </form>`;
+    </div></form>`;
 }
 
 function bindSignin() {
@@ -199,7 +226,7 @@ function settingsView() {
       <input type="text" id="srv" placeholder="https://gifs.example.com" value="${esc(st.server && st.server !== 'https://' ? st.server : '')}">
     </div>
     <div id="keys" style="${st.run_server ? '' : 'display:none'}">
-      <p style="color:var(--dim);font-size:13px;margin:12px 0 0">Giphy, Tenor and Bing work without keys. Keys add more sources.</p>
+      <p style="color:var(--dim);font-size:13px;margin:12px 0 0">Giphy, Tenor, Imgur and Bing work without keys. Keys add more sources.</p>
       <label for="serp">SerpApi key (turns on Google Images)</label><input type="password" id="serp" value="${esc(st.serpapi_key || '')}" autocomplete="off">
       <label for="giphy">Giphy API key (optional: official API, R-rated results with safe search off)</label><input type="password" id="giphy" value="${esc(st.giphy_key)}" autocomplete="off">
       <label for="klipy">Klipy API key</label><input type="password" id="klipy" value="${esc(st.klipy_key)}" autocomplete="off">
@@ -290,8 +317,8 @@ function makeCard(g, isSaved) {
     media.appendChild(im);
   } else addFrame(media, g, card);
   card.appendChild(media);
-  card.insertAdjacentHTML('beforeend', `<div class="bar">
-      <span class="src">${esc(SOURCE_NAMES[g.source] || g.source)}</span>
+  card.insertAdjacentHTML('beforeend', `<div class="meta"><span class="title" title="${esc(g.title || '')}">${esc(g.title || 'Untitled')}</span><span class="src">${esc(SOURCE_NAMES[g.source] || g.source)}</span></div>
+    <div class="bar">
       <button data-act="save" class="${isSaved ? 'saved' : ''}">${isSaved ? 'Saved' : 'Save'}</button>
       <button data-act="copy" title="Copy link">Copy</button>
       <button data-act="dl" title="Download">⤓</button>
@@ -326,6 +353,14 @@ function drawFirstFrame(cv) {
 function play(card, g) {
   if (card.classList.contains('playing')) return;
   card.classList.add('playing');
+  if (/\.mp4(\?|$)/.test(g.preview)) {
+    const v = document.createElement('video');
+    Object.assign(v, { muted: true, loop: true, autoplay: true, playsInline: true, src: g.preview });
+    v.onloadeddata = () => card.querySelector('.media').replaceChildren(v);
+    v.onerror = () => card.classList.remove('playing');
+    v.load();
+    return;
+  }
   const im = new Image();
   im.referrerPolicy = 'no-referrer'; im.alt = g.title || 'GIF';
   im.onload = () => card.querySelector('.media').replaceChildren(im);
@@ -348,7 +383,7 @@ async function cardAction(b, g) {
       await loadSaved();
       const nowSaved = !existing;
       b.classList.toggle('saved', nowSaved); b.textContent = nowSaved ? 'Saved' : 'Save';
-      const tab = $('nav [data-tab=saved]'); if (tab) tab.textContent = `Saved (${state.saved.length})`;
+      const c = $('#savedCount'); if (c) c.textContent = state.saved.length;
       if (state.tab === 'saved') renderGrid();
     } catch (err) { toast(err.message); }
   }

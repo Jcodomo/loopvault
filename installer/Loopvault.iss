@@ -1,5 +1,5 @@
 ; Loopvault installer: per-user install, no admin rights needed.
-#define AppVersion "0.3.0"
+#define AppVersion "0.4.0"
 
 [Setup]
 AppId={{6B3A2F1E-9C4D-4E8B-A1F2-7D5C3B9E0A41}
