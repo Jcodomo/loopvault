@@ -98,6 +98,9 @@ fn open_db(path: &str) -> rusqlite::Result<Connection> {
     )?;
     // Added in 0.2.0; fails harmlessly when the column is already there.
     let _ = db.execute("ALTER TABLE users ADD COLUMN safe_search TEXT NOT NULL DEFAULT 'moderate'", []);
+    // Added in 0.5.0.
+    let _ = db.execute("ALTER TABLE users ADD COLUMN theme TEXT NOT NULL DEFAULT 'dark'", []);
+    let _ = db.execute("ALTER TABLE users ADD COLUMN quality TEXT NOT NULL DEFAULT 'standard'", []);
     Ok(db)
 }
 
@@ -187,6 +190,8 @@ pub async fn serve(cfg: ServerConfig) -> Result<(), String> {
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/sources", get(list_sources))
         .route("/api/search", get(search))
+        .route("/api/suggest", get(suggest))
+        .route("/api/size", get(size))
         .route("/api/saved", get(list_saved).post(save))
         .route("/api/saved/{id}", delete(unsave))
         .route("/api/download", get(download))
@@ -416,28 +421,102 @@ fn safe_search_of(app: &App, user_id: i64) -> SafeSearch {
         .unwrap_or(SafeSearch::Moderate)
 }
 
-async fn get_settings(State(app): State<App>, headers: HeaderMap) -> ApiResult {
-    let (user_id, _) = user_of(&app, &headers)?;
-    Ok(Json(json!({ "safe_search": safe_search_of(&app, user_id).as_str() })).into_response())
+const THEMES: [&str; 3] = ["dark", "light", "oled"];
+const QUALITIES: [&str; 3] = ["saver", "standard", "best"];
+
+fn settings_json(app: &App, user_id: i64) -> Value {
+    let (theme, quality) = app
+        .db
+        .lock()
+        .ok()
+        .and_then(|db| db.query_row("SELECT theme, quality FROM users WHERE id = ?1", [user_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).ok())
+        .unwrap_or_else(|| ("dark".into(), "standard".into()));
+    json!({ "safe_search": safe_search_of(app, user_id).as_str(), "theme": theme, "quality": quality })
 }
 
+async fn get_settings(State(app): State<App>, headers: HeaderMap) -> ApiResult {
+    let (user_id, _) = user_of(&app, &headers)?;
+    Ok(Json(settings_json(&app, user_id)).into_response())
+}
+
+/// Any of the fields; the ones left out stay as they are.
 #[derive(Deserialize)]
 struct SettingsBody {
-    safe_search: String,
+    safe_search: Option<String>,
     /// Must be true to turn safe search off.
     #[serde(default)]
     confirm_adult: bool,
+    theme: Option<String>,
+    quality: Option<String>,
 }
 
 async fn put_settings(State(app): State<App>, headers: HeaderMap, Json(body): Json<SettingsBody>) -> ApiResult {
     let (user_id, _) = user_of(&app, &headers)?;
-    let level = SafeSearch::parse(&body.safe_search).ok_or_else(|| err(StatusCode::BAD_REQUEST, "safe search is strict, moderate or off"))?;
-    if level == SafeSearch::Off && !body.confirm_adult {
+    let level = match &body.safe_search {
+        Some(s) => Some(SafeSearch::parse(s).ok_or_else(|| err(StatusCode::BAD_REQUEST, "safe search is strict, moderate or off"))?),
+        None => None,
+    };
+    if level == Some(SafeSearch::Off) && !body.confirm_adult {
         return Err(err(StatusCode::BAD_REQUEST, "confirm you are 18 or older to turn safe search off"));
     }
-    let db = app.db.lock().map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "database busy"))?;
-    db.execute("UPDATE users SET safe_search = ?1 WHERE id = ?2", params![level.as_str(), user_id]).map_err(db_err)?;
-    Ok(Json(json!({ "safe_search": level.as_str() })).into_response())
+    if body.theme.as_deref().is_some_and(|t| !THEMES.contains(&t)) {
+        return Err(err(StatusCode::BAD_REQUEST, "theme is dark, light or oled"));
+    }
+    if body.quality.as_deref().is_some_and(|q| !QUALITIES.contains(&q)) {
+        return Err(err(StatusCode::BAD_REQUEST, "quality is saver, standard or best"));
+    }
+    {
+        let db = app.db.lock().map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "database busy"))?;
+        if let Some(level) = level {
+            db.execute("UPDATE users SET safe_search = ?1 WHERE id = ?2", params![level.as_str(), user_id]).map_err(db_err)?;
+        }
+        if let Some(t) = &body.theme {
+            db.execute("UPDATE users SET theme = ?1 WHERE id = ?2", params![t, user_id]).map_err(db_err)?;
+        }
+        if let Some(q) = &body.quality {
+            db.execute("UPDATE users SET quality = ?1 WHERE id = ?2", params![q, user_id]).map_err(db_err)?;
+        }
+    }
+    Ok(Json(settings_json(&app, user_id)).into_response())
+}
+
+#[derive(Deserialize)]
+struct SuggestQuery {
+    q: String,
+}
+
+async fn suggest(State(app): State<App>, Query(q): Query<SuggestQuery>) -> Json<Value> {
+    let text = q.q.trim();
+    if text.is_empty() || text.len() > 100 {
+        return Json(json!({ "suggestions": [] }));
+    }
+    // Suggestions are a nicety: a failure just means none.
+    let list = app.sources.suggest(text).await.unwrap_or_default();
+    Json(json!({ "suggestions": list }))
+}
+
+#[derive(Deserialize)]
+struct SizeQuery {
+    url: String,
+}
+
+/// The real width and height of the full-size GIF, read from the first bytes of the file.
+async fn probe_size(address: &str) -> Option<(u32, u32)> {
+    let resp = fetch_public(url::Url::parse(address).ok()?, true).await.ok()?;
+    let mut resp = resp;
+    let mut head = Vec::new();
+    while head.len() < 32 {
+        match resp.chunk().await {
+            Ok(Some(c)) => head.extend_from_slice(&c),
+            _ => break,
+        }
+    }
+    sources::image_size(&head)
+}
+
+async fn size(Query(q): Query<SizeQuery>) -> ApiResult {
+    let (w, h) = probe_size(&q.url).await.ok_or_else(|| err(StatusCode::BAD_GATEWAY, "couldn't read the GIF's size"))?;
+    Ok(Json(json!({ "width": w, "height": h })).into_response())
 }
 
 async fn search(State(app): State<App>, headers: HeaderMap, Query(q): Query<SearchQuery>) -> ApiResult {
@@ -530,15 +609,20 @@ async fn save(State(app): State<App>, headers: HeaderMap, Json(g): Json<SaveBody
     if !https(&g.url) || !g.preview.as_deref().is_none_or(https) || g.source.len() > 20 || g.id.len() > 200 {
         return Err(err(StatusCode::BAD_REQUEST, "that GIF address can't be saved"));
     }
+    // Keep the full-size GIF's real dimensions with the save.
+    let (mut width, mut height) = (g.width.unwrap_or(0), g.height.unwrap_or(0));
+    if let Some((w, h)) = probe_size(&g.url).await {
+        (width, height) = (w, h);
+    }
     let db = app.db.lock().map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "database busy"))?;
     let t = now();
     let id: i64 = db
         .query_row(
             "INSERT INTO saved(user_id, source, source_id, title, url, preview, width, height, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
-             ON CONFLICT(user_id, source, source_id) DO UPDATE SET deleted = 0, updated_at = ?9, title = ?4, url = ?5, preview = ?6
+             ON CONFLICT(user_id, source, source_id) DO UPDATE SET deleted = 0, updated_at = ?9, title = ?4, url = ?5, preview = ?6, width = ?7, height = ?8
              RETURNING id",
-            params![user_id, g.source, g.id, g.title, g.url, g.preview.as_deref().unwrap_or(&g.url), g.width.unwrap_or(0), g.height.unwrap_or(0), t],
+            params![user_id, g.source, g.id, g.title, g.url, g.preview.as_deref().unwrap_or(&g.url), width, height, t],
             |r| r.get(0),
         )
         .map_err(db_err)?;
@@ -568,7 +652,7 @@ struct DownloadQuery {
 
 /// Fetches a GIF from any public https address. Every hop, redirects included, must resolve to a
 /// public internet address, and the connection goes to the address that was checked.
-async fn fetch_public(mut target: url::Url) -> Result<reqwest::Response, (StatusCode, Json<Value>)> {
+async fn fetch_public(mut target: url::Url, head_only: bool) -> Result<reqwest::Response, (StatusCode, Json<Value>)> {
     for _ in 0..5 {
         if target.scheme() != "https" {
             return Err(err(StatusCode::BAD_REQUEST, "only https addresses can be downloaded"));
@@ -587,7 +671,11 @@ async fn fetch_public(mut target: url::Url) -> Result<reqwest::Response, (Status
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) loopvault/0.2")
             .build()
             .map_err(|_| err(StatusCode::INTERNAL_SERVER_ERROR, "download failed"))?;
-        let resp = client.get(target.clone()).send().await.map_err(|_| err(StatusCode::BAD_GATEWAY, "couldn't fetch the GIF"))?;
+        let mut req = client.get(target.clone());
+        if head_only {
+            req = req.header(header::RANGE, "bytes=0-63");
+        }
+        let resp = req.send().await.map_err(|_| err(StatusCode::BAD_GATEWAY, "couldn't fetch the GIF"))?;
         if resp.status().is_redirection() {
             let next = resp.headers().get(header::LOCATION).and_then(|v| v.to_str().ok()).and_then(|l| target.join(l).ok());
             target = next.ok_or_else(|| err(StatusCode::BAD_GATEWAY, "bad redirect"))?;
@@ -600,7 +688,7 @@ async fn fetch_public(mut target: url::Url) -> Result<reqwest::Response, (Status
 
 async fn download(Query(q): Query<DownloadQuery>) -> ApiResult {
     let parsed = url::Url::parse(&q.url).map_err(|_| err(StatusCode::BAD_REQUEST, "bad address"))?;
-    let resp = fetch_public(parsed).await?;
+    let resp = fetch_public(parsed, false).await?;
     if !resp.status().is_success() {
         return Err(err(StatusCode::BAD_GATEWAY, "the source refused the download"));
     }

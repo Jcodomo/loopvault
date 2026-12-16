@@ -27,7 +27,13 @@ Open http://localhost:8080. Without SMTP settings, sign-in links and codes print
 | Klipy | `KLIPY_API_KEY` |
 | Reddit | `REDDIT_CLIENT_ID` + `REDDIT_CLIENT_SECRET` |
 
-Themes: Dark, Light and OLED black (picker in the header, remembered per device).
+Themes: Dark, Light and OLED black (picker in the header, saved to your account).
+
+Quality: Data saver (GIFs play when clicked), Standard, or Best (plays the full-size original). Saved to your account.
+
+Suggestions appear as you type (your recent searches, then Google's suggestions). Right-click a GIF for More like this, Google Lens, Copy GIF, Copy link, Save, Download and Open original.
+
+Copy GIF copies the full-size GIF at its real width and height. In the desktop app it goes on the clipboard as the GIF file, so Discord, Slack and Explorer paste the animated GIF. Saving keeps the full-size GIF and its real dimensions.
 
 Results load as still frames and animate when you hover over them (then keep playing). Scrolling down loads more
 (Bing and Google go several pages deep; `GET /api/search?page=N`). The search bar stays at the top while you scroll.

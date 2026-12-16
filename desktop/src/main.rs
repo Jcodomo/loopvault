@@ -472,15 +472,16 @@ fn handle(app: &Desktop, req: Request<Vec<u8>>) -> Reply {
         (&Method::GET, "/desktop/info") => info(app),
         (&Method::POST, "/desktop/settings") => settings(app, req.body()),
         (&Method::POST, "/desktop/open-url") => {
-            // Only Google Images searches, opened in the default browser.
+            // An https page (a Google search, Google Lens, a GIF's original), opened in the default browser.
             let v: Value = serde_json::from_slice(req.body()).unwrap_or_default();
             let url = v["url"].as_str().unwrap_or("");
-            if !url.starts_with("https://www.google.com/search?") || url.len() > 2000 || url.contains(['"', '\n', '\r']) {
+            if !url.starts_with("https://") || url.len() > 2000 || url.contains(['"', '\n', '\r', ' ']) {
                 return fail(StatusCode::BAD_REQUEST, "can't open that address");
             }
             let _ = hidden_command("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
             json_reply(StatusCode::OK, json!({ "ok": true }))
         }
+        (&Method::POST, "/desktop/copy-gif") => copy_gif(app, req.body()),
         (&Method::POST, "/desktop/open-folder") => {
             open_in_explorer(&app.folder);
             json_reply(StatusCode::OK, json!({ "ok": true }))
@@ -627,6 +628,96 @@ fn download(app: &Desktop, query: Option<&str>) -> Reply {
     }
 }
 
+// ---------- copying a GIF to the clipboard ----------
+
+/// Width and height from a GIF's header.
+fn gif_size(b: &[u8]) -> Option<(u32, u32)> {
+    if b.len() < 10 || !(b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a")) {
+        return None;
+    }
+    Some((u16::from_le_bytes([b[6], b[7]]) as u32, u16::from_le_bytes([b[8], b[9]]) as u32))
+}
+
+fn percent_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// The Windows "HTML Format" clipboard text: a header of byte offsets, then the fragment.
+fn cf_html(fragment: &str) -> String {
+    let pre = "<html><body><!--StartFragment-->";
+    let post = "<!--EndFragment--></body></html>";
+    let header_len = "Version:0.9\r\nStartHTML:0000000000\r\nEndHTML:0000000000\r\nStartFragment:0000000000\r\nEndFragment:0000000000\r\n".len();
+    let start_frag = header_len + pre.len();
+    let end_frag = start_frag + fragment.len();
+    let end_html = end_frag + post.len();
+    format!("Version:0.9\r\nStartHTML:{header_len:010}\r\nEndHTML:{end_html:010}\r\nStartFragment:{start_frag:010}\r\nEndFragment:{end_frag:010}\r\n{pre}{fragment}{post}")
+}
+
+const COPY_SCRIPT: &str = r#"
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$d = New-Object System.Windows.Forms.DataObject
+$files = New-Object System.Collections.Specialized.StringCollection
+[void]$files.Add($env:LV_GIF)
+$d.SetFileDropList($files)
+$d.SetData([System.Windows.Forms.DataFormats]::Html, [IO.File]::ReadAllText($env:LV_HTML, [Text.Encoding]::UTF8))
+$d.SetData('GIF', (New-Object IO.MemoryStream (,[IO.File]::ReadAllBytes($env:LV_GIF))))
+$d.SetText($env:LV_URL)
+$img = [System.Drawing.Image]::FromFile($env:LV_GIF)
+$d.SetImage($img)
+[System.Windows.Forms.Clipboard]::SetDataObject($d, $true, 5, 100)
+$img.Dispose()
+"#;
+
+/// Downloads the full-size GIF and puts it on the clipboard: as the file (apps such as Discord, Slack
+/// and Explorer paste the animated GIF), as HTML with the GIF's real width and height (browsers, mail),
+/// as raw GIF data, as a still image at full size, and as the link.
+fn copy_gif(app: &Desktop, body: &[u8]) -> Reply {
+    let v: Value = serde_json::from_slice(body).unwrap_or_default();
+    let url = v["url"].as_str().unwrap_or("");
+    if !url.starts_with("https://") || url.len() > 2048 {
+        return fail(StatusCode::BAD_REQUEST, "can't copy that GIF");
+    }
+    let title = v["title"].as_str().unwrap_or("gif");
+    let out = forward(app, Method::GET, "/api/download", Some(&format!("url={}", percent_encode(url))), Vec::new());
+    if !out.status().is_success() {
+        return out;
+    }
+    let bytes = out.body();
+    let Some((w, h)) = gif_size(bytes) else {
+        return fail(StatusCode::BAD_GATEWAY, "that file isn't a GIF");
+    };
+    let dir = std::env::temp_dir().join("Loopvault").join("Copied");
+    let _ = std::fs::create_dir_all(&dir);
+    // Copies from earlier days aren't on the clipboard any more.
+    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        if e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a > Duration::from_secs(86_400))) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    let gif = unique_path(&dir, &safe_name(title));
+    let html = dir.join("clipboard.html");
+    let fragment = format!("<img src=\"{}\" width=\"{w}\" height=\"{h}\" alt=\"{}\">", html_escape(url), html_escape(title));
+    if std::fs::write(&gif, bytes).and_then(|_| std::fs::write(&html, cf_html(&fragment))).is_err() {
+        return fail(StatusCode::INTERNAL_SERVER_ERROR, "couldn't write the GIF");
+    }
+    let done = hidden_command("powershell")
+        .args(["-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-Command", COPY_SCRIPT])
+        .env("LV_GIF", &gif)
+        .env("LV_HTML", &html)
+        .env("LV_URL", url)
+        .output();
+    match done {
+        Ok(o) if o.status.success() => json_reply(StatusCode::OK, json!({ "width": w, "height": h })),
+        _ => fail(StatusCode::INTERNAL_SERVER_ERROR, "couldn't put the GIF on the clipboard"),
+    }
+}
+
 // ---------- keeping Pictures\Loopvault\Saved in step with the account ----------
 
 fn sync(app: &Desktop) -> Result<(), String> {
@@ -734,6 +825,11 @@ mod tests {
     #[test]
     fn names() {
         assert_eq!(percent_decode("happy%20dance+now"), "happy dance now");
+        assert_eq!(percent_decode(&percent_encode("https://a.b/c d?e=f&g")), "https://a.b/c d?e=f&g");
+        assert_eq!(gif_size(b"GIF89a\xe0\x01\x0e\x01"), Some((480, 270)));
+        let h = cf_html("<img>");
+        let start: usize = h[h.find("StartFragment:").unwrap() + 14..][..10].parse().unwrap();
+        assert_eq!(&h[start..start + 5], "<img>");
         assert_eq!(percent_decode("bad%2"), "bad%2");
         assert_eq!(safe_name("a/b:c"), "a_b_c");
         assert_eq!(safe_name("..."), "gif");

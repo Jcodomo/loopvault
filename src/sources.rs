@@ -102,6 +102,17 @@ impl Sources {
         }
     }
 
+    /// Search suggestions for what has been typed so far, from Google's suggest service (no key).
+    pub async fn suggest(&self, q: &str) -> Result<Vec<String>, String> {
+        let url = url::Url::parse_with_params(
+            "https://suggestqueries.google.com/complete/search",
+            &[("client", "firefox"), ("ds", "i"), ("hl", "en"), ("q", q)],
+        )
+        .map_err(|e| e.to_string())?;
+        let v = self.get_json(url, None).await?;
+        Ok(v[1].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).take(8).collect())
+    }
+
     async fn get_json(&self, url: url::Url, bearer: Option<&str>) -> Result<Value, String> {
         let mut req = self.http.get(url);
         if let Some(t) = bearer {
@@ -425,6 +436,21 @@ pub fn imgur_results(page: &str) -> Vec<Gif> {
     out
 }
 
+/// Width and height from the start of a GIF or PNG file, when the bytes are one.
+pub fn image_size(b: &[u8]) -> Option<(u32, u32)> {
+    if b.len() >= 10 && (b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a")) {
+        let w = u16::from_le_bytes([b[6], b[7]]) as u32;
+        let h = u16::from_le_bytes([b[8], b[9]]) as u32;
+        return (w > 0 && h > 0).then_some((w, h));
+    }
+    if b.len() >= 24 && b.starts_with(b"\x89PNG") {
+        let w = u32::from_be_bytes([b[16], b[17], b[18], b[19]]);
+        let h = u32::from_be_bytes([b[20], b[21], b[22], b[23]]);
+        return (w > 0 && h > 0).then_some((w, h));
+    }
+    None
+}
+
 pub fn giphy_ids(page: &str) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
@@ -600,6 +626,12 @@ mod tests {
     fn slugs() {
         assert_eq!(slug("Happy Dance!"), "happy-dance");
         assert_eq!(slug("  "), "gif");
+    }
+
+    #[test]
+    fn sizes() {
+        assert_eq!(image_size(b"GIF89a\xe0\x01\x0e\x01rest"), Some((480, 270)));
+        assert_eq!(image_size(b"not an image at all"), None);
     }
 
     #[test]
